@@ -268,11 +268,28 @@
       "nominalMm": 65,
       "ratedPressureMpa": 0.7,
       "ratedFlowLpm": 470,
+      "flowStepsLpm": [110, 230, 360, 470],
       "flowByTipLpm": { "8": 110, "12": 230, "15": 360, "17": 470 },
       "massKg": null,
       "url": "https://www.yone-co.co.jp/products/ff/nozzle/quadra/",
       "verified": false,
-      "specNote": "0.7MPa 時の口径別放水量は消防実務者向け公開資料（for-shouboushi.work）による二次情報。メーカー公式値で要確認"
+      "specNote": "0.7MPa 時の段階流量。消防実務者向け公開資料（for-shouboushi.work）による二次情報のため、メーカー公式値で要確認"
+    },
+    {
+      "id": "gen-gun-4step",
+      "mfr": "generic",
+      "name": "ガンタイプ 定流量ノズル（汎用・4段）",
+      "model": "",
+      "type": "variable",
+      "nozzleDiameterMm": null,
+      "nominalMm": 65,
+      "ratedPressureMpa": 0.7,
+      "ratedFlowLpm": null,
+      "flowStepsLpm": [0, 150, 300, 450],
+      "massKg": null,
+      "url": "",
+      "verified": false,
+      "specNote": "特定製品の仕様ではない。段階値は設定画面で保有資機材の実際の値に必ず書き換えること"
     },
     {
       "id": "yone-dubcon",

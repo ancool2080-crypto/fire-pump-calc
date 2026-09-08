@@ -52,6 +52,36 @@ export function reactionForce(diameterMm, tipPressureMpa, coeff) {
 }
 
 /**
+ * 定流量ノズル（ガンタイプ）の反動力
+ *   F [N] = coeff * Q[L/min] * sqrt(P[MPa])
+ *
+ * 流量調整リングでオリフィス面積が変わるノズルは口径が一定でないため、
+ * 口径ベースの式ではなく、確定している流量から運動量式で求める。
+ * @param {number} flowLpm 放水量 [L/min]
+ * @param {number} tipPressureMpa 先端圧力 [MPa]
+ * @param {number} coeff 流量ベースの反動力係数（既定 0.7454）
+ * @returns {{newton:number, kgf:number}}
+ */
+export function reactionForceFromFlow(flowLpm, tipPressureMpa, coeff) {
+  if (!(flowLpm > 0) || !(tipPressureMpa > 0)) return { newton: 0, kgf: 0 };
+  const newton = coeff * flowLpm * Math.sqrt(tipPressureMpa);
+  return { newton, kgf: newtonToKgf(newton) };
+}
+
+/**
+ * ノズル種別に応じて適切な反動力式を選ぶ
+ * @returns {{newton:number, kgf:number, mode:string}}
+ */
+export function calcReaction(type, diameterMm, flowLpm, tipPressureMpa) {
+  if (type.reactionMode === "flow") {
+    const r = reactionForceFromFlow(flowLpm, tipPressureMpa, type.reactionFlowCoeff);
+    return { ...r, mode: "flow" };
+  }
+  const r = reactionForce(diameterMm, tipPressureMpa, type.reactionCoeff);
+  return { ...r, mode: "bore" };
+}
+
+/**
  * 反動力から必要保持人員の目安を求める
  * @param {number} newton 反動力 [N]
  * @param {Array<{maxN:number|null, crew:number, note:string}>} thresholds
@@ -124,11 +154,22 @@ export function calcLine(line, settings) {
     ? Number(line.tipPressureOverride)
     : type.tipPressure;
 
-  // --- 放水量: 手動入力 or 口径と先端圧力からの理論値 ---
+  // --- 放水量の決定 ---
+  //   auto   : 口径と先端圧力からの理論値（スムースボア想定）
+  //   steps  : ガンタイプの流量調整で選んだ段階の値（定流量ノズル）
+  //   manual : 直接入力
   const autoFlow = nozzleFlow(line.nozzleDiameter, tipPressure, settings.flowCoeff);
-  const flowLpm = (line.flowMode === "manual" && line.flowManual > 0)
-    ? Number(line.flowManual)
-    : autoFlow;
+  let flowLpm;
+  if (line.flowMode === "steps") {
+    flowLpm = Number(line.flowStepLpm) || 0;
+  } else if (line.flowMode === "manual" && line.flowManual > 0) {
+    flowLpm = Number(line.flowManual);
+  } else {
+    flowLpm = autoFlow;
+  }
+
+  // 流量調整を絞り切った（0 L/min）状態＝締切。摩擦損失も反動力も発生しない
+  const shutoff = !(flowLpm > 0);
 
   // --- 摩擦損失（区間合算） ---
   const friction = segmentsFrictionLoss(line.segments, flowLpm, settings);
@@ -140,8 +181,8 @@ export function calcLine(line, settings) {
   // --- 送水（ポンプ吐出）圧力 ---
   const pumpPressure = tipPressure + friction.total + elevationPressure;
 
-  // --- 反動力（機能要件C） ---
-  const reaction = reactionForce(line.nozzleDiameter, tipPressure, type.reactionCoeff);
+  // --- 反動力（機能要件C）: 種別に応じて口径ベース／流量ベースを切り替える ---
+  const reaction = calcReaction(type, line.nozzleDiameter, flowLpm, tipPressure);
   const crew = requiredCrew(reaction.newton, settings.crewThresholds);
 
   // --- 泡混合（機能要件D） ---
@@ -160,8 +201,11 @@ export function calcLine(line, settings) {
     tipPressure,
     tipPressureIsOverride: line.tipPressureOverride != null && line.tipPressureOverride !== "",
     flowLpm,
+    flowMode: line.flowMode,
     flowIsManual: line.flowMode === "manual" && line.flowManual > 0,
     autoFlow,
+    shutoff,
+    constantFlow: !!type.constantFlow,
     friction,
     elevationM,
     elevationPressure,

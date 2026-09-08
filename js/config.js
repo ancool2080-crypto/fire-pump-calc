@@ -107,10 +107,38 @@ export const K_TO_MPA_PER_HOSE = M_TO_MPA * 0.2;
  *   警告: 実測に基づく値ではない。必ず所属の実測値へ調整すること。
  * ------------------------------------------------------------------- */
 export const DEFAULT_NOZZLE_TYPES = {
-  straight: { label: "ストレート（管そう・直状）", tipPressure: 0.30, reactionCoeff: 1.5708 },
-  spray:    { label: "噴霧",                       tipPressure: 0.50, reactionCoeff: 1.3000 },
-  variable: { label: "可変噴霧（ガンタイプ）",     tipPressure: 0.70, reactionCoeff: 1.4000 },
-  foam:     { label: "泡混合（エアフォーム）",     tipPressure: 0.70, reactionCoeff: 1.2000 }
+  straight: {
+    label: "ストレート（管そう・直状）",
+    tipPressure: 0.30,
+    reactionMode: "bore",          // 口径が一定 -> 口径ベースの式
+    reactionCoeff: 1.5708,
+    reactionFlowCoeff: 0.7454,
+    constantFlow: false
+  },
+  spray: {
+    label: "噴霧",
+    tipPressure: 0.50,
+    reactionMode: "bore",
+    reactionCoeff: 1.3000,
+    reactionFlowCoeff: 0.7454,
+    constantFlow: false
+  },
+  variable: {
+    label: "可変噴霧（ガンタイプ）",
+    tipPressure: 0.70,
+    reactionMode: "flow",          // 流量調整で口径が変わる -> 流量ベースの式
+    reactionCoeff: 1.4000,
+    reactionFlowCoeff: 0.7454,
+    constantFlow: true             // 流量調整（段階選択）を持つ
+  },
+  foam: {
+    label: "泡混合（エアフォーム）",
+    tipPressure: 0.70,
+    reactionMode: "flow",
+    reactionCoeff: 1.2000,
+    reactionFlowCoeff: 0.7454,
+    constantFlow: true
+  }
 };
 
 /* =====================================================================
@@ -129,7 +157,40 @@ export const DEFAULT_NOZZLE_TYPES = {
  * ■ 検算: 呼び21mm 管そう・0.3MPa
  *     F = 1.5708 * 441 * 0.3 = 207.8 N = 21.2 kgf
  *   消防教育で示される「21mm・0.3MPa で約 21kgf」と一致。
+ *
+ * ---------------------------------------------------------------------
+ * 3-b. 定流量ノズル（ガンタイプ）の反動力 ― 流量ベースの式
+ * ---------------------------------------------------------------------
+ * ガンタイプ／可変噴霧ノズルは流量調整リングでオリフィス面積が変わるため、
+ * 「口径 D」が一定ではなく、上の口径ベースの式をそのまま適用できない。
+ * 流量が段階選択で確定するので、運動量式を流量で表した形を用いる。
+ *
+ *     F = rho * Q * v  かつ  v = sqrt(2P/rho)
+ *     => F = Q * sqrt(2 * P * rho)
+ *
+ *   Q[L/min] -> m3/s (÷60000)、P[MPa] -> Pa (×1e6)、rho = 1000 で換算すると
+ *
+ *     F[N] = 0.7454 * Q[L/min] * sqrt(P[MPa])
+ *
+ * ■ 相互検算（口径ベースの式との整合）
+ *   21mm・0.3MPa のとき Cq=2.00 の理論流量は 483.1 L/min。
+ *     流量ベース : 0.7454 * 483.1 * sqrt(0.3) = 197.2 N
+ *     口径ベース : 1.5708 * 441 * 0.3 = 207.8 N
+ *                  これに流量係数 Cd=0.95 を掛けると 197.4 N
+ *   両者が一致することを確認済み（差は Cd を見込むかどうかの違い）。
+ *
+ * ■ 実運用での意味
+ *   クールファイター NV-65CF（0.5MPa）の段階流量での反動力は
+ *     200 L/min -> 105 N (10.7 kgf)   … 1名で保持可能
+ *     360 L/min -> 190 N (19.3 kgf)   … 1〜2名
+ *     550 L/min -> 290 N (29.6 kgf)   … 2〜3名
+ *   流量調整の段階によって必要人員が変わるため、
+ *   段階を選ぶと反動力・必要人員・摩擦損失・送水圧力がすべて連動する。
  * ------------------------------------------------------------------- */
+
+/* 流量ベースの反動力係数  F[N] = Cm * Q[L/min] * sqrt(P[MPa])
+ * Cm = sqrt(2 * 1e6 * 1000) / 60000 = 0.745356 */
+export const DEFAULT_REACTION_FLOW_COEFF = 0.7454;
 
 /* 必要保持人員の目安しきい値（反動力 N）— 参考値・要検証
  * maxN: null は「上限なし」を表す */

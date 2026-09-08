@@ -37,6 +37,7 @@ function newLine(n) {
     tipPressureOverride: "",
     flowMode: "auto",
     flowManual: "",
+    flowStepLpm: 0,      // ガンタイプの流量調整で選択中の段階 [L/min]
     segments: [{ diameter: 65, count: 3 }],
     elevation: 0,
     open: true,
@@ -131,6 +132,18 @@ function toggle(path, label) {
       <span class="field-label" style="margin:0">${esc(label)}</span>
       <label class="switch">
         <input type="checkbox" data-toggle="${esc(path)}" ${on ? "checked" : ""}>
+        <span class="track"></span>
+      </label>
+    </div>`;
+}
+
+/** 設定オブジェクト側の真偽値を切り替えるトグル */
+function toggleSetting(path, label, checked) {
+  return `
+    <div class="toggle-row">
+      <span class="field-label" style="margin:0">${esc(label)}</span>
+      <label class="switch">
+        <input type="checkbox" data-setting-bool="${esc(path)}" ${checked ? "checked" : ""}>
         <span class="track"></span>
       </label>
     </div>`;
@@ -332,6 +345,11 @@ function renderLineBody(line, i, r) {
       <label>ノズル口径</label>
       ${choices(`${p}.nozzleDiameter`, [13, 17, 19, 21, 23, 25].map((d) => ({ value: d, label: `${d}mm` })))}
       <div class="mt">${stepper(`${p}.nozzleDiameter`, { step: 1, min: 3, max: 60, unit: "mm" })}</div>
+      ${settings.nozzleTypes[line.nozzleType]?.reactionMode === "flow"
+        ? `<p class="hint">この種別は流量調整でオリフィス面積が変わるため、
+             <strong>口径は反動力の計算に使用しません</strong>（流量から算出します）。
+             放水量を「口径から算出」にした場合のみ使われます。</p>`
+        : ""}
     </div>
 
     <div class="field">
@@ -345,20 +363,7 @@ function renderLineBody(line, i, r) {
       </p>
     </div>
 
-    <div class="field">
-      <label>放水量</label>
-      ${choices(`${p}.flowMode`, [
-        { value: "auto", label: "自動算出" },
-        { value: "manual", label: "手動入力" }
-      ])}
-      ${line.flowMode === "manual"
-        ? `<div class="mt">${numInput(`${p}.flowManual`, { unit: "L/min", placeholder: "例 480" })}</div>`
-        : ""}
-      <p class="hint">
-        適用値：<strong>${f(r.flowLpm, 0)} L/min</strong>
-        ${r.flowIsManual ? "（手動）" : `（口径 ${line.nozzleDiameter}mm・${f(r.tipPressure, 2)}MPa からの理論値）`}
-      </p>
-    </div>
+    ${renderFlowField(line, i, r, selected)}
 
     <div class="field">
       <label>ホース構成（区間ごとに口径と本数を指定）</label>
@@ -392,6 +397,73 @@ function renderLineBody(line, i, r) {
     <div class="sep"></div>
     <button class="btn danger block" data-action="removeLine" data-index="${i}">この放水線を削除</button>
   `;
+}
+
+/** 選択中のノズルが持つ流量調整の段階を返す（無ければ null） */
+function flowStepsFor(line) {
+  const n = line.presetId ? products.findNozzle(line.presetId) : null;
+  if (n && Array.isArray(n.flowStepsLpm) && n.flowStepsLpm.length) return n.flowStepsLpm;
+  return null;
+}
+
+/**
+ * 放水量の入力欄。
+ * ガンタイプ（定流量ノズル）は流量調整リングの段階で流量が決まるため、
+ * 段階選択モードを用意し、選んだ値が摩擦損失・送水圧力・反動力・
+ * 泡の原液量・複数隊の合計流量にそのまま反映される。
+ */
+function renderFlowField(line, i, r, selected) {
+  const p = `lines.${i}`;
+  const type = settings.nozzleTypes[line.nozzleType] || {};
+  const steps = flowStepsFor(line);
+  const isConstant = !!type.constantFlow;
+
+  const modes = [{ value: "auto", label: "口径から算出" }];
+  if (isConstant || steps) modes.push({ value: "steps", label: "流量調整" });
+  modes.push({ value: "manual", label: "手動入力" });
+
+  let body = "";
+  if (line.flowMode === "steps") {
+    body = steps
+      ? `<div class="mt">
+           ${choices(`${p}.flowStepLpm`, steps.map((s) => ({
+             value: s, label: s === 0 ? "停止" : `${s}` })))}
+           <p class="hint">
+             ${esc(selected ? selected.name : "")} の流量調整段階（L/min）
+             ${selected && selected.ratedPressureMpa
+               ? `／ ${selected.ratedPressureMpa} MPa 時` : ""}
+           </p>
+         </div>`
+      : `<div class="mt">
+           ${stepper(`${p}.flowStepLpm`, { step: 50, min: 0, max: 6000, unit: "L/min" })}
+           <p class="hint">
+             この製品には流量調整の段階が登録されていません。
+             設定画面の製品プリセットで段階を登録すると、ボタン選択になります。
+           </p>
+         </div>`;
+  } else if (line.flowMode === "manual") {
+    body = `<div class="mt">${numInput(`${p}.flowManual`, { unit: "L/min", placeholder: "例 480" })}</div>`;
+  }
+
+  let source;
+  if (r.flowMode === "steps") source = "（流量調整で設定）";
+  else if (r.flowIsManual) source = "（手動）";
+  else source = `（口径 ${line.nozzleDiameter}mm・${f(r.tipPressure, 2)}MPa からの理論値）`;
+
+  return `
+    <div class="field">
+      <label>放水量</label>
+      ${choices(`${p}.flowMode`, modes)}
+      ${body}
+      <p class="hint">
+        適用値：<strong>${f(r.flowLpm, 0)} L/min</strong> ${source}
+      </p>
+      ${r.shutoff ? `<div class="notice danger small">
+        <strong>流量 0（締切）です。</strong>
+        放水していない状態でポンプを回し続けるとポンプ内の水温が上昇します。
+        待機が長くなる場合は余水弁・冷却水を開いてください（「診断」タブの締切運転を参照）。
+      </div>` : ""}
+    </div>`;
 }
 
 function renderPresetInfo(n, i) {
@@ -489,21 +561,30 @@ function renderDischargeResult() {
 
       <div class="stat-grid">
         <div class="big-stat">
-          <div class="label">放水量</div>
+          <div class="label">放水量${L.flowMode === "steps" ? "（流量調整）" : ""}</div>
           <div class="value blue">${f(L.flowLpm, 0)}<span class="unit">L/min</span></div>
         </div>
         <div class="big-stat">
           <div class="label">ノズル反動力</div>
           <div class="value">${f(L.reaction.newton, 0)}<span class="unit">N</span></div>
-          <div class="small muted">${f(L.reaction.kgf, 1)} kgf</div>
+          <div class="small muted">${f(L.reaction.kgf, 1)} kgf
+            ${L.reaction.mode === "flow" ? "／流量ベース" : "／口径ベース"}</div>
         </div>
       </div>
 
-      <div class="notice ${L.crew.crew >= 3 ? "warn" : "info"}">
-        必要保持人員の目安：<strong>${L.crew.crew} 名</strong>（${esc(L.crew.note)}）<br>
-        <span class="small">反動力は損失を考慮しない理論値です。実測とは差異があり、
-        目安人数のしきい値とあわせて<strong>要検証の参考値</strong>です。</span>
-      </div>
+      ${L.shutoff ? `
+        <div class="notice danger">
+          <strong>流量 0（締切）です。</strong>
+          放水がないため摩擦損失・反動力は発生しませんが、
+          この状態でポンプを回し続けると水温が上昇します。
+        </div>`
+      : `
+        <div class="notice ${L.crew.crew >= 3 ? "warn" : "info"}">
+          必要保持人員の目安：<strong>${L.crew.crew} 名</strong>（${esc(L.crew.note)}）<br>
+          <span class="small">反動力は損失を考慮しない理論値です。実測とは差異があり、
+          目安人数のしきい値とあわせて<strong>要検証の参考値</strong>です。</span>
+        </div>`}
+      ${L.constantFlow && L.flowMode === "steps" ? renderFlowStepComparison(L) : ""}
 
       <details class="breakdown">
         <summary>内訳を見る</summary>
@@ -540,14 +621,31 @@ function renderDischargeResult() {
 
           <div class="sep"></div>
           <div class="field-label">反動力の計算</div>
-          <dl class="kv">
-            <dt>式</dt><dd>F = ${f(settings.nozzleTypes[
-              state.lines.find((x) => x.id === L.id)?.nozzleType]?.reactionCoeff, 4)} × D² × P</dd>
-            <dt>ノズル口径 D</dt><dd>${L.nozzleDiameter} mm</dd>
-            <dt>先端圧力 P</dt><dd>${f(L.tipPressure, 3)} MPa</dd>
-            <dt class="total">反動力 F</dt>
-            <dd class="total">${f(L.reaction.newton, 1)} N ／ ${f(L.reaction.kgf, 2)} kgf</dd>
-          </dl>
+          ${(() => {
+            const t = settings.nozzleTypes[
+              state.lines.find((x) => x.id === L.id)?.nozzleType] || {};
+            return L.reaction.mode === "flow"
+              ? `<dl class="kv">
+                   <dt>式（流量ベース）</dt>
+                   <dd>F = ${f(t.reactionFlowCoeff, 4)} × Q × √P</dd>
+                   <dt>放水量 Q</dt><dd>${f(L.flowLpm, 0)} L/min</dd>
+                   <dt>先端圧力 P</dt><dd>${f(L.tipPressure, 3)} MPa</dd>
+                   <dt class="total">反動力 F</dt>
+                   <dd class="total">${f(L.reaction.newton, 1)} N ／ ${f(L.reaction.kgf, 2)} kgf</dd>
+                 </dl>
+                 <p class="hint">
+                   流量調整でオリフィス面積が変わる種別のため、口径ではなく
+                   確定した流量から運動量式で算出しています。
+                 </p>`
+              : `<dl class="kv">
+                   <dt>式（口径ベース）</dt>
+                   <dd>F = ${f(t.reactionCoeff, 4)} × D² × P</dd>
+                   <dt>ノズル口径 D</dt><dd>${L.nozzleDiameter} mm</dd>
+                   <dt>先端圧力 P</dt><dd>${f(L.tipPressure, 3)} MPa</dd>
+                   <dt class="total">反動力 F</dt>
+                   <dd class="total">${f(L.reaction.newton, 1)} N ／ ${f(L.reaction.kgf, 2)} kgf</dd>
+                 </dl>`;
+          })()}
         </div>
       </details>
 
@@ -562,6 +660,47 @@ function renderDischargeResult() {
       ポンプ吐出圧は最も高い圧力を要する系統（${esc(r.governing.name)}）に合わせています。
       他系統は減圧弁・ノズル調整等で対応する前提です。
     </div>` : ""}`;
+}
+
+/**
+ * 流量調整の段階ごとに、送水圧力・反動力・必要人員がどう変わるかを一覧にする。
+ * 現場で「何段に絞れば何名で保持できるか」を即座に判断するための表。
+ */
+function renderFlowStepComparison(L) {
+  const line = state.lines.find((x) => x.id === L.id);
+  if (!line) return "";
+  const steps = flowStepsFor(line);
+  if (!steps || steps.length < 2) return "";
+
+  const rows = steps.map((s) => {
+    const probe = { ...line, flowMode: "steps", flowStepLpm: s };
+    const r = calc.calcLine(probe, settings);
+    return { s, r, current: Number(line.flowStepLpm) === s };
+  });
+
+  return `
+  <details class="breakdown">
+    <summary>流量調整の段階ごとの比較</summary>
+    <div class="body scroll-x">
+      <table class="data">
+        <thead>
+          <tr><th>段階</th><th>送水圧力</th><th>摩擦損失</th><th>反動力</th><th>目安人員</th></tr>
+        </thead>
+        <tbody>
+          ${rows.map(({ s, r, current }) => `
+            <tr style="${current ? "background:rgba(255,107,53,.12)" : ""}">
+              <td>${s === 0 ? "停止" : `${s} L/min`}${current ? " ●" : ""}</td>
+              <td>${f(r.effectivePumpPressure, 2)} MPa</td>
+              <td>${f(r.friction.total, 3)} MPa</td>
+              <td>${r.shutoff ? "—" : `${f(r.reaction.newton, 0)} N`}</td>
+              <td>${r.shutoff ? "—" : `${r.crew.crew} 名`}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+      <p class="hint">● が現在の設定です。流量を絞ると摩擦損失・反動力とも下がり、
+      必要送水圧力と保持人員が減ります。</p>
+    </div>
+  </details>`;
 }
 
 function renderFoamResult(foam) {
@@ -1054,13 +1193,34 @@ function renderNozzleTypeForm() {
           <span class="muted small">MPa</span>
         </div>
       </div>
-      <div class="field" style="margin-bottom:0">
-        <label>反動力係数</label>
+      <div class="field">
+        <label>反動力の算出方法</label>
+        <select data-setting-str="nozzleTypes.${k}.reactionMode">
+          <option value="bore" ${v.reactionMode === "bore" ? "selected" : ""}>
+            口径ベース F = C·D²·P（口径が一定のノズル）</option>
+          <option value="flow" ${v.reactionMode === "flow" ? "selected" : ""}>
+            流量ベース F = Cm·Q·√P（流量調整のあるノズル）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>反動力係数 C（口径ベース）</label>
         <div class="row">
           <input class="grow" type="number" step="0.0001" inputmode="decimal"
                  data-setting="nozzleTypes.${k}.reactionCoeff" value="${v.reactionCoeff}">
           <span class="muted small">F=C·D²·P</span>
         </div>
+      </div>
+      <div class="field">
+        <label>反動力係数 Cm（流量ベース）</label>
+        <div class="row">
+          <input class="grow" type="number" step="0.0001" inputmode="decimal"
+                 data-setting="nozzleTypes.${k}.reactionFlowCoeff" value="${v.reactionFlowCoeff}">
+          <span class="muted small">F=Cm·Q·√P</span>
+        </div>
+        <p class="hint">理論値 0.7454。噴霧・泡は噴流が分散するぶん実測はこれより小さくなります。</p>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        ${toggleSetting(`nozzleTypes.${k}.constantFlow`, "流量調整（段階選択）を持つ", v.constantFlow)}
       </div>
     </div>`).join("");
 }
@@ -1172,6 +1332,12 @@ function renderProductAdmin() {
                 <div class="field"><label>質量 [kg]</label>
                   <input type="number" step="0.05" data-product="${esc(n.id)}.massKg"
                          value="${n.massKg ?? ""}"></div>
+                <div class="field"><label>流量調整の段階 [L/min]</label>
+                  <input type="text" inputmode="numeric" data-product-steps="${esc(n.id)}"
+                         value="${esc((n.flowStepsLpm || []).join(", "))}"
+                         placeholder="例：0, 200, 360, 550">
+                  <p class="hint">カンマ区切りで入力すると、放水量の「流量調整」が
+                    ボタン選択になります。停止段がある場合は 0 を含めてください。</p></div>
                 <button class="btn danger block" data-action="deleteNozzle" data-id="${esc(n.id)}">
                   この製品を削除
                 </button>
@@ -1386,10 +1552,23 @@ function wireInputs() {
     if (t.matches("[data-setting]")) {
       const v = t.value === "" ? null : Number(t.value);
       setSettingPath(t.dataset.setting, v);
-      settings = store.updateSettings({
-        ...settings,
-        usingFactoryCoefficients: false
-      });
+      commitSettings();
+      afterChange();
+      return;
+    }
+
+    // 文字列の設定（反動力の算出方法など）
+    if (t.matches("[data-setting-str]")) {
+      setSettingPath(t.dataset.settingStr, t.value);
+      commitSettings();
+      afterChange();
+      return;
+    }
+
+    // 真偽値の設定（流量調整の有無など）
+    if (t.matches("[data-setting-bool]")) {
+      setSettingPath(t.dataset.settingBool, t.checked);
+      commitSettings();
       afterChange();
       return;
     }
@@ -1400,7 +1579,24 @@ function wireInputs() {
       afterChange();
       return;
     }
+
+    // 流量調整の段階（カンマ区切り）
+    if (t.matches("[data-product-steps]")) {
+      const steps = t.value
+        .split(/[,、\s]+/)
+        .map((x) => Number(x))
+        .filter((x) => Number.isFinite(x) && x >= 0)
+        .sort((a, b) => a - b);
+      products.updateNozzle(t.dataset.productSteps, { flowStepsLpm: steps });
+      afterChange();
+      return;
+    }
   });
+}
+
+/** 設定を保存し、「初期値使用中」表示を解除する */
+function commitSettings() {
+  settings = store.updateSettings({ ...settings, usingFactoryCoefficients: false });
 }
 
 function setSettingPath(path, value) {
@@ -1419,7 +1615,12 @@ function applyNozzlePreset(i) {
   if (n.type) line.nozzleType = n.type;
   if (n.nozzleDiameterMm) line.nozzleDiameter = n.nozzleDiameterMm;
   if (n.ratedPressureMpa) line.tipPressureOverride = n.ratedPressureMpa;
-  if (n.ratedFlowLpm) {
+
+  if (Array.isArray(n.flowStepsLpm) && n.flowStepsLpm.length) {
+    // 流量調整を持つノズルは段階選択モードにし、最大段を初期選択にする
+    line.flowMode = "steps";
+    line.flowStepLpm = Math.max(...n.flowStepsLpm);
+  } else if (n.ratedFlowLpm) {
     line.flowMode = "manual";
     line.flowManual = n.ratedFlowLpm;
   }

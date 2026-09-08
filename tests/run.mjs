@@ -7,7 +7,7 @@
 import * as calc from "../js/calc.js";
 import {
   COEFF_PRESETS, DEFAULT_NOZZLE_TYPES, DEFAULT_CREW_THRESHOLDS,
-  DEFAULT_FLOW_COEFF, DEFAULT_HOSE_LENGTH, DEFAULT_PROPORTIONERS,
+  DEFAULT_FLOW_COEFF, DEFAULT_HOSE_LENGTH, DEFAULT_PROPORTIONERS, DEFAULT_REACTION_FLOW_COEFF,
   WATER_SOURCE_TYPES, M_TO_MPA
 } from "../js/config.js";
 
@@ -100,6 +100,69 @@ console.log("\n■ 複数線：最大圧力の系統が基準になる");
   const r = calc.calcDischarge([mk("A", 2), mk("B", 10)], settings);
   is(r.governing.id, "B", "本数の多いB線が基準系統");
   near(r.totalFlow, 966, 12, "総放水量 = 2線合計");
+}
+
+console.log("\n■ ガンタイプの流量調整（定流量ノズル）");
+{
+  // 流量ベースの反動力式  F = 0.7454 * Q * sqrt(P)
+  const r = calc.reactionForceFromFlow(550, 0.5, 0.7454);
+  near(r.newton, 289.9, 1, "550L/min・0.5MPa → 約290 N");
+  near(r.kgf, 29.6, 0.2, "同上 → 約29.6 kgf");
+}
+{
+  // 口径ベースと流量ベースの相互検算（Cd=0.95 を掛けると一致するはず）
+  const q = calc.nozzleFlow(21, 0.30, 2.00);
+  const byFlow = calc.reactionForceFromFlow(q, 0.30, 0.7454).newton;
+  const byBore = calc.reactionForce(21, 0.30, 1.5708).newton;
+  near(byFlow, byBore * 0.95, 0.5, "流量ベース = 口径ベース × Cd(0.95)");
+}
+{
+  // 段階を変えると 流量・摩擦損失・送水圧力・反動力・人員 が連動する
+  const mk = (step) => ({
+    id: "g", name: "ガン線", nozzleType: "variable", nozzleDiameter: 21,
+    tipPressureOverride: 0.5, flowMode: "steps", flowStepLpm: step, flowManual: "",
+    segments: [{ diameter: 65, count: 5 }], elevation: 0, foam: { enabled: false }
+  });
+  const lo = calc.calcLine(mk(200), settings);
+  const hi = calc.calcLine(mk(550), settings);
+
+  near(lo.flowLpm, 200, 1e-9, "段階200を選ぶと放水量は200 L/min");
+  is(lo.reaction.mode, "flow", "ガンタイプは流量ベースの式が選ばれる");
+  near(lo.reaction.newton, 105.4, 1, "200L/min・0.5MPa → 約105 N");
+  is(lo.crew.crew, 1, "105N は1名で保持可能");
+  near(hi.reaction.newton, 289.9, 1, "550L/min・0.5MPa → 約290 N");
+  is(hi.crew.crew, 2, "290N は2名推奨");
+
+  // 摩擦損失は流量の2乗で効くので (550/200)^2 = 7.5625 倍
+  near(hi.friction.total / lo.friction.total, 7.5625, 0.01, "摩擦損失は流量の2乗に比例");
+  is(hi.effectivePumpPressure > lo.effectivePumpPressure, true, "段階を上げると送水圧力も上がる");
+
+  // 口径を変えても流量ベースなら反動力は変わらない
+  const other = calc.calcLine({ ...mk(550), nozzleDiameter: 13 }, settings);
+  near(other.reaction.newton, hi.reaction.newton, 1e-9, "流量ベースでは口径を変えても反動力は不変");
+}
+{
+  // 停止段（0 L/min）＝締切
+  const line = {
+    id: "s", name: "停止", nozzleType: "variable", nozzleDiameter: 21,
+    tipPressureOverride: 0.5, flowMode: "steps", flowStepLpm: 0, flowManual: "",
+    segments: [{ diameter: 65, count: 5 }], elevation: 0, foam: { enabled: false }
+  };
+  const r = calc.calcLine(line, settings);
+  is(r.shutoff, true, "流量0は締切として判定される");
+  near(r.friction.total, 0, 1e-9, "締切では摩擦損失が0");
+  near(r.reaction.newton, 0, 1e-9, "締切では反動力が0");
+}
+{
+  // ストレートは従来どおり口径ベースのまま
+  const line = {
+    id: "b", name: "管そう", nozzleType: "straight", nozzleDiameter: 21,
+    tipPressureOverride: "", flowMode: "auto", flowManual: "",
+    segments: [{ diameter: 65, count: 5 }], elevation: 0, foam: { enabled: false }
+  };
+  const r = calc.calcLine(line, settings);
+  is(r.reaction.mode, "bore", "ストレートは口径ベースを維持");
+  near(r.reaction.newton, 207.8, 1, "21mm・0.3MPa → 208 N（従来値のまま）");
 }
 
 console.log("\n■ 機能要件D：泡混合");
