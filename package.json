@@ -1,0 +1,10 @@
+{
+  "name": "fire-pump-calc",
+  "version": "1.0.0",
+  "private": true,
+  "description": "消防ポンプ運用支援アプリ（送水圧力計算ツール）— 外部依存なしの静的PWA",
+  "type": "module",
+  "scripts": {
+    "test": "node tests/run.mjs"
+  }
+}
