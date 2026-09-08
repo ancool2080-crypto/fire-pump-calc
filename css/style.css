@@ -80,9 +80,9 @@ body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
 /* ---------- タブ ---------- */
 .tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
-  padding: 8px;
+  padding: 8px 6px;
   background: var(--surface);
   position: sticky;
   top: 0;
@@ -97,10 +97,12 @@ body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
   background: var(--surface-2);
   color: var(--text-dim);
   border-radius: var(--radius);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
-  padding: 4px 2px;
+  padding: 4px 1px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .tab-btn[aria-selected="true"] {
@@ -434,6 +436,78 @@ a { color: var(--accent-2); }
   body { max-width: 760px; margin: 0 auto; }
   .stat-grid { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* ---------- 指度フィルタのチップ ---------- */
+.choices.chips .choice {
+  flex: 0 1 auto;
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 6px 12px;
+  text-align: left;
+}
+
+/* ---------- トラブル一覧 ---------- */
+.trouble {
+  border: 1px solid var(--line);
+  border-left-width: 5px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+
+.trouble.danger { border-left-color: var(--danger); }
+.trouble.warn   { border-left-color: var(--warn); }
+.trouble.info   { border-left-color: var(--accent-2); }
+
+.trouble > summary {
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.trouble > summary::-webkit-details-marker { display: none; }
+.trouble > summary::after { content: "▾"; margin-left: auto; color: var(--text-dim); }
+.trouble[open] > summary::after { content: "▴"; }
+.trouble > .body { padding: 0 12px 12px; }
+
+.trouble .gauge-sign {
+  background: rgba(45, 156, 219, .12);
+  border: 1px solid var(--accent-2);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  margin-bottom: 10px;
+}
+
+.trouble h4 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+  color: var(--text-dim);
+  letter-spacing: .04em;
+}
+
+.trouble ul { margin: 0; padding-left: 1.25em; font-size: 14px; line-height: 1.7; }
+.trouble ul.actions li::marker { color: var(--accent); }
+
+.sev {
+  font-size: 11px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.sev.danger { background: var(--danger); color: #12151c; }
+.sev.warn   { background: var(--warn);   color: #12151c; }
+.sev.info   { background: var(--accent-2); color: #0d1117; }
 
 /* ---------- 印刷 ---------- */
 @media print {

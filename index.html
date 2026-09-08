@@ -28,6 +28,7 @@
   <button class="tab-btn" role="tab" id="tab-discharge" aria-selected="true"  data-panel="panel-discharge">放水側</button>
   <button class="tab-btn" role="tab" id="tab-source"    aria-selected="false" data-panel="panel-source">水利側</button>
   <button class="tab-btn" role="tab" id="tab-multi"     aria-selected="false" data-panel="panel-multi">複数隊</button>
+  <button class="tab-btn" role="tab" id="tab-trouble"   aria-selected="false" data-panel="panel-trouble">診断</button>
   <button class="tab-btn" role="tab" id="tab-settings"  aria-selected="false" data-panel="panel-settings">設定</button>
 </nav>
 
@@ -94,6 +95,44 @@
   <div class="card">
     <h2>合算・判定</h2>
     <div id="multiResult"></div>
+  </div>
+
+</section>
+
+<!-- =====================================================================
+     圧力計・連成計の指度からのトラブルシューティング
+     ================================================================== -->
+<section class="panel" id="panel-trouble" role="tabpanel" aria-labelledby="tab-trouble" hidden>
+
+  <div class="notice warn">
+    <strong>参考資料です。</strong>
+    機種により構造・操作手順が異なります。実際の措置は必ず
+    配属車両の取扱説明書と所属の基準を優先してください。
+  </div>
+
+  <div class="card">
+    <h2>指度から絞り込む</h2>
+    <div class="field">
+      <label>連成計（吸水側）の指度</label>
+      <div id="compoundFilter"></div>
+    </div>
+    <div class="field" style="margin-bottom:0">
+      <label>圧力計（吐水側）の指度</label>
+      <div id="pressureFilter"></div>
+    </div>
+    <div class="btn-row mt">
+      <button class="btn ghost block" id="clearTroubleFilterBtn">絞り込みを解除</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 id="troubleListTitle">該当するトラブル</h2>
+    <div id="troubleList"></div>
+  </div>
+
+  <div class="card">
+    <h2>真空度と吸水高さの目安</h2>
+    <div id="vacuumTable"></div>
   </div>
 
 </section>

@@ -15,6 +15,10 @@ import {
 import * as calc from "./calc.js";
 import * as store from "./store.js";
 import * as products from "./products.js";
+import {
+  COMPOUND_SYMPTOMS, PRESSURE_SYMPTOMS, VACUUM_REFERENCE,
+  ENTRIES as TROUBLE_ENTRIES
+} from "./troubleshoot.js";
 
 /* ---------------------------------------------------------------------
  * 状態
@@ -69,7 +73,9 @@ function defaultState() {
     multi: {
       supply: { capacityLpm: 2000, volumeM3: 40, unlimitedVolume: false },
       teams: []
-    }
+    },
+    // 診断タブの絞り込み（"" は指定なし）
+    trouble: { compound: "", pressure: "" }
   };
 }
 
@@ -163,6 +169,7 @@ export function renderAll() {
   renderSupplyForm();
   renderTeams();
   renderMultiResult();
+  renderTrouble();
   renderSettings();
   renderResultBar();
 }
@@ -855,6 +862,136 @@ function renderMultiResult() {
 }
 
 /* =====================================================================
+ * 圧力計・連成計の指度からのトラブルシューティング
+ * ===================================================================== */
+
+const SEVERITY_LABEL = { danger: "重大", warn: "要是正", info: "調整" };
+
+function renderTrouble() {
+  renderTroubleFilters();
+  renderTroubleList();
+  renderVacuumTable();
+}
+
+function renderTroubleFilters() {
+  // 「指定なし」を先頭に置いた単一選択のチップ群
+  const build = (path, list) =>
+    `<div class="choices chips" data-choice="${path}">` +
+    [{ id: "", label: "指定なし" }].concat(list).map((s) => {
+      const cur = String(getPath(path) ?? "");
+      return `<button type="button" class="choice" data-value="${esc(s.id)}"
+                aria-pressed="${s.id === cur}">${esc(s.label)}</button>`;
+    }).join("") + `</div>`;
+
+  $("#compoundFilter").innerHTML = build("trouble.compound", COMPOUND_SYMPTOMS);
+  $("#pressureFilter").innerHTML = build("trouble.pressure", PRESSURE_SYMPTOMS);
+}
+
+/** 絞り込み条件に合うトラブルを、一致度の高い順に返す */
+function filterTroubles() {
+  const { compound, pressure } = state.trouble;
+  if (!compound && !pressure) {
+    return { list: TROUBLE_ENTRIES, filtered: false };
+  }
+  const scored = TROUBLE_ENTRIES
+    .map((e) => {
+      let score = 0;
+      if (compound && e.compound.includes(compound)) score++;
+      if (pressure && e.pressure.includes(pressure)) score++;
+      return { e, score };
+    })
+    .filter((x) => x.score > 0)
+    // 両方の指度に一致するものを上に出す
+    .sort((a, b) => b.score - a.score);
+  return { list: scored.map((x) => x.e), filtered: true, scored };
+}
+
+function renderTroubleList() {
+  const host = $("#troubleList");
+  const title = $("#troubleListTitle");
+  const { list, filtered, scored } = filterTroubles();
+
+  title.textContent = filtered
+    ? `該当するトラブル（${list.length} 件）`
+    : `トラブル一覧（${list.length} 件）`;
+
+  if (!list.length) {
+    host.innerHTML = `
+      <p class="muted">その指度の組み合わせに該当する項目がありません。</p>
+      <p class="hint">片方だけで絞り込むか、絞り込みを解除して一覧から探してください。
+      計器の指度が実態と合わない場合は、導圧管の凍結や計器自体の故障も疑ってください。</p>`;
+    return;
+  }
+
+  const bothMatch = filtered && scored[0] && scored[0].score === 2;
+
+  host.innerHTML =
+    (bothMatch
+      ? `<div class="notice info small">両方の指度に一致する項目を上に表示しています。</div>`
+      : "") +
+    list.map((e, i) => {
+      const s = filtered ? scored[i].score : 0;
+      return `
+      <details class="trouble ${esc(e.severity)}" ${filtered && i === 0 ? "open" : ""}>
+        <summary>
+          <span class="sev ${esc(e.severity)}">${SEVERITY_LABEL[e.severity]}</span>
+          <span>${esc(e.title)}</span>
+          ${s === 2 ? `<span class="badge governing">両方一致</span>` : ""}
+        </summary>
+        <div class="body">
+          <p class="small" style="margin-top:0">${esc(e.summary)}</p>
+
+          <div class="gauge-sign"><strong>指度の見方：</strong>${esc(e.gaugeSign)}</div>
+
+          <h4>その他の兆候</h4>
+          <ul>${e.signs.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+
+          <h4>考えられる原因</h4>
+          <ul>${e.causes.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+
+          <h4>措置</h4>
+          <ul class="actions">${e.actions.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+
+          ${e.note ? `<div class="notice ${e.severity === "danger" ? "danger" : "warn"} small mt">
+            ${esc(e.note)}</div>` : ""}
+        </div>
+      </details>`;
+    }).join("");
+}
+
+function renderVacuumTable() {
+  const host = $("#vacuumTable");
+  host.innerHTML = `
+    <div class="scroll-x">
+      <table class="data">
+        <thead>
+          <tr><th>連成計の指度</th><th>相当する吸水高さ</th><th>目安</th></tr>
+        </thead>
+        <tbody>
+          ${VACUUM_REFERENCE.map((v) => `
+            <tr>
+              <td>${v.mpa.toFixed(3)} MPa</td>
+              <td>${f(calc.pressureToHead(-v.mpa), 1)} m</td>
+              <td style="text-align:left">${esc(v.note)}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+    <p class="hint">
+      表の値は静水頭のみの換算です。実際の指度は<br>
+      <code>指度 ＝ 実揚程 ＋ 吸管の摩擦損失 ＋ ストレーナ等の入口損失</code><br>
+      となるため、同じ落差でも表より深くなります。
+      <strong>指度が換算値より明らかに深い場合は、ストレーナの詰まりや吸管の
+      折れなど吸込側の抵抗増大を疑ってください。</strong>
+    </p>
+    <p class="hint">
+      規格上の目安：真空ポンプは大気圧の84%（≒ −0.085 MPa）の真空度を30秒以内に
+      発生させること。最高真空度は 70cmHg（≒ −0.093 MPa）。
+      実運用ではポンプと水面の落差は5〜6m以内が望ましく、限界の目安は約8mです。
+    </p>`;
+}
+
+/* =====================================================================
  * 設定画面
  * ===================================================================== */
 
@@ -1354,6 +1491,11 @@ function wireSettingsButtons() {
     afterChange();
   });
 
+  $("#clearTroubleFilterBtn").addEventListener("click", () => {
+    state.trouble = { compound: "", pressure: "" };
+    afterChange();
+  });
+
   $("#resetSettingsBtn").addEventListener("click", () => {
     if (!confirm("係数・しきい値をすべて初期値に戻します。よろしいですか？")) return;
     settings = store.resetSettings();
@@ -1409,6 +1551,7 @@ export async function init() {
   });
   if (!state.multi) state.multi = defaultState().multi;
   if (!state.source) state.source = defaultState().source;
+  if (!state.trouble) state.trouble = defaultState().trouble;
 
   // 選択肢から外れた旧値（例：消火栓口径 65mm）が保存されていると
   // どのボタンも選択されていない状態になるため既定値へ寄せる
