@@ -10,7 +10,7 @@
 
 import {
   COEFF_PRESETS, HOSE_DIAMETERS, HYDRANT_DIAMETERS,
-  DEFAULT_MIX_RATES, K_TO_MPA_PER_HOSE, M_TO_MPA
+  DEFAULT_MIX_RATES, K_TO_MPA_PER_HOSE
 } from "./config.js";
 import * as calc from "./calc.js";
 import * as store from "./store.js";
