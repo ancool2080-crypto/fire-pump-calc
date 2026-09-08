@@ -194,7 +194,13 @@ export const WATER_SOURCE_TYPES = {
   pool:    { label: "プール等",             hasPressure: false, limited: true  }
 };
 
-export const HYDRANT_DIAMETERS = [50, 65];
+/* 消火栓口径 [mm]
+ * 配水管の呼び径に合わせた選択肢。JIS の水道用管の標準呼び径に準じる。
+ * 75mm は旧市街地・小規模配水区、150mm 以上が消火栓設置の標準的な口径。
+ * 口径そのものは送水圧力の計算には使用しておらず、
+ * 条件の記録と供給能力を判断する際の目安として保持している。 */
+export const HYDRANT_DIAMETERS = [75, 100, 150, 200, 250, 300];
+export const DEFAULT_HYDRANT_DIAMETER = 150;
 
 /* localStorage キーとスキーマ版 */
 export const STORAGE_KEY = "firePumpCalc.v1";

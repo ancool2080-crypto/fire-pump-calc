@@ -9,7 +9,7 @@
  * ===================================================================== */
 
 import {
-  COEFF_PRESETS, HOSE_DIAMETERS, HYDRANT_DIAMETERS,
+  COEFF_PRESETS, HOSE_DIAMETERS, HYDRANT_DIAMETERS, DEFAULT_HYDRANT_DIAMETER,
   DEFAULT_MIX_RATES, K_TO_MPA_PER_HOSE
 } from "./config.js";
 import * as calc from "./calc.js";
@@ -56,7 +56,7 @@ function defaultState() {
       sourceType: "hydrant",
       volumeM3: 40,
       unlimited: false,
-      hydrantDiameter: 65,
+      hydrantDiameter: DEFAULT_HYDRANT_DIAMETER,
       hydrantPressure: 0.30,
       distanceM: 100,
       relayDiameter: 65,
@@ -1409,6 +1409,12 @@ export async function init() {
   });
   if (!state.multi) state.multi = defaultState().multi;
   if (!state.source) state.source = defaultState().source;
+
+  // 選択肢から外れた旧値（例：消火栓口径 65mm）が保存されていると
+  // どのボタンも選択されていない状態になるため既定値へ寄せる
+  if (!HYDRANT_DIAMETERS.includes(Number(state.source.hydrantDiameter))) {
+    state.source.hydrantDiameter = DEFAULT_HYDRANT_DIAMETER;
+  }
 
   wireTabs();
   wireClicks();
