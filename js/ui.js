@@ -19,6 +19,8 @@ import {
   COMPOUND_SYMPTOMS, PRESSURE_SYMPTOMS, VACUUM_REFERENCE,
   ENTRIES as TROUBLE_ENTRIES
 } from "./troubleshoot.js";
+import { DOMAINS, LESSONS, ITEMS, findLesson } from "./learn.js";
+import * as srs from "./srs.js";
 
 /* ---------------------------------------------------------------------
  * 状態
@@ -183,6 +185,7 @@ export function renderAll() {
   renderTeams();
   renderMultiResult();
   renderTrouble();
+  renderLearn();
   renderSettings();
   renderResultBar();
 }
@@ -1131,6 +1134,416 @@ function renderVacuumTable() {
 }
 
 /* =====================================================================
+ * 学習タブ
+ * ---------------------------------------------------------------------
+ * 検索練習を主、解説を従に置く。既定の入口は「演習を始める」で、
+ * 解説カードは必要になったとき（誤答後・自分から開いたとき）に読ませる。
+ * ===================================================================== */
+
+let learning;          // 学習状況（srs の progress）
+let session = null;    // 進行中の演習セッション
+
+function persistLearning() {
+  store.setLearning(learning);
+}
+
+function renderLearn() {
+  if (session) {
+    $("#learnHome").hidden = true;
+    $("#learnSession").hidden = false;
+    renderSession();
+  } else {
+    $("#learnHome").hidden = false;
+    $("#learnSession").hidden = true;
+    renderLearnSummary();
+    renderCalibration();
+    renderLearnDomains();
+    renderLessonList();
+  }
+  renderDueBadge();
+}
+
+/** タブに復習件数のバッジを出す */
+function renderDueBadge() {
+  const btn = $("#tab-learn");
+  if (!btn) return;
+  const n = srs.dueItems(ITEMS, learning).length;
+  const old = btn.querySelector(".due-dot");
+  if (old) old.remove();
+  if (n > 0) {
+    const span = document.createElement("span");
+    span.className = "due-dot";
+    span.textContent = n > 99 ? "99+" : String(n);
+    btn.appendChild(span);
+  }
+}
+
+function renderLearnSummary() {
+  const s = srs.summary(ITEMS, learning);
+  $("#learnSummary").innerHTML = `
+    <div class="stat-grid">
+      <div class="big-stat">
+        <div class="label">今日の出題</div>
+        <div class="value accent">${s.dueCount}<span class="unit">問</span></div>
+      </div>
+      <div class="big-stat">
+        <div class="label">全体の定着度</div>
+        <div class="value blue">${Math.round(s.mastery * 100)}<span class="unit">%</span></div>
+        <div class="bar"><span style="width:${Math.round(s.mastery * 100)}%"></span></div>
+      </div>
+    </div>
+
+    ${s.risky > 0 ? `
+      <div class="notice danger">
+        <strong>自信をもって間違えた項目が ${s.risky} 件あります。</strong>
+        現場で最も危険な状態なので、優先的に出題します。
+      </div>` : ""}
+
+    <div class="btn-row mt">
+      <button class="btn primary block" data-action="startSession" data-mode="due">
+        ${s.dueCount > 0 ? `演習を始める（${Math.min(s.dueCount, 10)}問）` : "復習期限の問題はありません"}
+      </button>
+    </div>
+    <div class="btn-row">
+      <button class="btn" data-action="startSession" data-mode="all">全問からランダム10問</button>
+      ${s.risky > 0
+        ? `<button class="btn danger" data-action="startSession" data-mode="risky">思い込みだけ復習</button>`
+        : ""}
+    </div>
+    <p class="hint">
+      学習済み ${s.learned} / ${s.total} 問。
+      正解するほど次回の出題間隔が延びます（1日 → 3日 → 7日 → 16日 → 35日）。
+      間隔を空けて思い出すほうが、読み返すより定着することが分かっています。
+    </p>`;
+}
+
+function renderCalibration() {
+  const c = srs.calibration(learning);
+  const total = Object.values(c).reduce((a, b) => a + b, 0);
+  const cell = (key, title, desc) => {
+    const m = srs.CATEGORY_META[key];
+    return `<div class="cell ${m.tone}">
+      <div class="n">${c[key]}</div>
+      <div class="t">${esc(title)}</div>
+      <div class="d">${esc(desc)}</div>
+    </div>`;
+  };
+
+  $("#learnCalibration").innerHTML = total === 0
+    ? `<p class="muted">まだ解答がありません。演習を始めると、自信の申告と正誤のずれをここに表示します。</p>`
+    : `
+      <div class="calib">
+        ${cell("confident_correct", "自信あり・正解", "確かな知識")}
+        ${cell("confident_wrong",   "自信あり・不正解", "危険な思い込み。最優先で復習")}
+        ${cell("unsure_correct",    "自信なし・正解", "まぐれの可能性。未定着")}
+        ${cell("unsure_wrong",      "自信なし・不正解", "未学習。解説から")}
+      </div>
+      <p class="hint">
+        知識そのものより、<strong>自分がどこを分かっていないかを正しく把握できているか</strong>が
+        安全に直結します。右上（自信あり・不正解）はゼロを目指してください。
+      </p>`;
+}
+
+function renderLearnDomains() {
+  const m = srs.domainMastery(ITEMS, learning);
+  $("#learnDomains").innerHTML = Object.entries(DOMAINS).map(([k, d]) => {
+    const a = m[k] || { total: 0, learned: 0, risky: 0, mastery: 0 };
+    const pct = Math.round(a.mastery * 100);
+    return `
+      <div class="field">
+        <div class="row" style="justify-content:space-between">
+          <span class="field-label" style="margin:0">${esc(d.label)}</span>
+          <span class="small muted">${a.learned}/${a.total} 問　${pct}%</span>
+        </div>
+        <div class="bar"><span style="width:${pct}%"></span></div>
+        ${a.risky > 0 ? `<p class="hint" style="color:var(--danger)">思い込み ${a.risky} 件</p>` : ""}
+        <div class="btn-row mt">
+          <button class="btn ghost" data-action="startSession" data-mode="domain" data-domain="${esc(k)}">
+            この分野を演習
+          </button>
+        </div>
+      </div>`;
+  }).join("");
+}
+
+function renderLessonList() {
+  $("#lessonList").innerHTML = `
+    <p class="hint" style="margin-top:0">
+      先に問題を解いてから読むほうが記憶に残ります。詰まったときの参照用としてどうぞ。
+    </p>` +
+    Object.entries(DOMAINS).map(([k, d]) => {
+      const ls = LESSONS.filter((l) => l.domain === k);
+      if (!ls.length) return "";
+      return `
+      <details class="breakdown">
+        <summary>${esc(d.label)}（${ls.length}）</summary>
+        <div class="body">
+          ${ls.map((l) => `
+            <details class="trouble info lesson-card">
+              <summary>${esc(l.title)}</summary>
+              <div class="body">${lessonBody(l)}</div>
+            </details>`).join("")}
+        </div>
+      </details>`;
+    }).join("");
+}
+
+function lessonBody(l) {
+  return `
+    <h4>なぜそうなるか</h4>
+    <p>${esc(l.why)}</p>
+    <h4>式</h4>
+    <div class="formula">${esc(l.formula)}</div>
+    <h4>例</h4>
+    <p>${esc(l.example)}</p>
+    <h4>つまずきやすい点</h4>
+    <p class="muted">${esc(l.pitfall)}</p>`;
+}
+
+/* ---------- 演習セッション ---------- */
+
+function startSession(mode, domain) {
+  let pool = ITEMS;
+  if (mode === "domain") pool = ITEMS.filter((i) => i.domain === domain);
+  if (mode === "risky") {
+    pool = ITEMS.filter((i) => {
+      const s = learning.items[i.id];
+      return s && s.confidentWrong > 0 && s.box === 0;
+    });
+  }
+
+  let queue;
+  if (mode === "all") {
+    queue = pool.slice().sort(() => Math.random() - 0.5).slice(0, 10);
+  } else {
+    queue = srs.buildSession(pool, learning, 10);
+    // 期限が来ていないときは、その分野から補充して空振りさせない
+    if (!queue.length) queue = pool.slice().sort(() => Math.random() - 0.5).slice(0, 10);
+  }
+
+  if (!queue.length) {
+    alert("出題できる問題がありません。");
+    return;
+  }
+
+  session = { queue, index: 0, answered: null, input: "", results: [] };
+  renderLearn();
+  window.scrollTo({ top: 0 });
+}
+
+function renderSession() {
+  // 再描画で入力中の数値が消えないように退避する
+  const numEl = $("#numericAnswer");
+  if (numEl) session.input = numEl.value;
+
+  const it = session.queue[session.index];
+  if (!it) return renderSessionEnd();
+
+  const n = session.index + 1;
+  const total = session.queue.length;
+  $("#sessionProgress").innerHTML = `
+    <div class="progress-line">
+      <span>${n} / ${total} 問</span>
+      <span class="badge">${esc(DOMAINS[it.domain].short)}</span>
+      <span class="grow"></span>
+      <button class="btn ghost" style="min-height:34px;padding:2px 10px"
+              data-action="endSession">中断</button>
+    </div>
+    <div class="bar"><span style="width:${Math.round((session.index / total) * 100)}%"></span></div>`;
+
+  $("#sessionBody").innerHTML = session.answered
+    ? renderAnswered(it)
+    : renderQuestion(it);
+}
+
+function renderQuestion(it) {
+  let input = "";
+  if (it.type === "choice") {
+    input = it.choices.map((c, i) =>
+      `<button class="opt" data-action="answer" data-choice="${i}">${esc(c)}</button>`).join("");
+  } else if (it.type === "tf") {
+    input = `
+      <button class="opt" data-action="answer" data-choice="true">正しい</button>
+      <button class="opt" data-action="answer" data-choice="false">誤り</button>`;
+  } else {
+    input = `
+      <div class="row">
+        <input class="grow" type="number" step="any" inputmode="decimal"
+               id="numericAnswer" placeholder="数値を入力" value="${esc(session.input)}">
+        <span class="muted small">${esc(it.unit || "")}</span>
+      </div>`;
+  }
+
+  return `
+    <div class="qcard">
+      <div class="stem">${esc(it.q)}</div>
+      ${input}
+      <div class="sep"></div>
+      <div class="field-label">解答するときの自信は？</div>
+      <p class="hint" style="margin-top:0">
+        自信の有無も一緒に記録します。「自信があるのに間違えている」項目を
+        見つけ出すためで、正誤の判定には影響しません。
+      </p>
+      ${it.type === "numeric"
+        ? `<div class="btn-row">
+             <button class="btn primary" data-action="answerNumeric" data-confident="1">自信あり で解答</button>
+             <button class="btn" data-action="answerNumeric" data-confident="0">自信なし で解答</button>
+           </div>`
+        : `<div class="btn-row">
+             <button class="btn ${session.confident === false ? "" : "primary"}"
+                     data-action="setConfidence" data-confident="1">自信あり</button>
+             <button class="btn" data-action="setConfidence" data-confident="0">自信なし</button>
+           </div>
+           <p class="hint">自信を選んでから選択肢をタップしてください（既定は「自信あり」）。</p>`}
+    </div>`;
+}
+
+function renderAnswered(it) {
+  const a = session.answered;
+  const meta = srs.CATEGORY_META[a.category];
+  const lesson = it.lesson ? findLesson(it.lesson) : null;
+
+  let review = "";
+  if (it.type === "choice") {
+    review = it.choices.map((c, i) => {
+      const cls = i === it.answer ? "correct" : (i === a.given ? "wrong" : "");
+      const mark = i === it.answer ? "○" : (i === a.given ? "×" : "　");
+      return `<button class="opt ${cls}" disabled><span class="mark">${mark}</span>${esc(c)}</button>`;
+    }).join("");
+  } else if (it.type === "tf") {
+    const label = (v) => (v ? "正しい" : "誤り");
+    review = [true, false].map((v) => {
+      const cls = v === it.answer ? "correct" : (v === a.given ? "wrong" : "");
+      const mark = v === it.answer ? "○" : (v === a.given ? "×" : "　");
+      return `<button class="opt ${cls}" disabled><span class="mark">${mark}</span>${label(v)}</button>`;
+    }).join("");
+  } else {
+    review = `
+      <dl class="kv">
+        <dt>あなたの解答</dt><dd>${esc(a.given)} ${esc(it.unit || "")}</dd>
+        <dt>正解</dt><dd>${it.answer} ${esc(it.unit || "")}</dd>
+      </dl>`;
+  }
+
+  return `
+    <div class="qcard">
+      <div class="stem">${esc(it.q)}</div>
+      ${review}
+
+      <div class="feedback ${meta.tone}">
+        <h5>${a.correct ? "正解" : "不正解"} — ${esc(meta.label)}</h5>
+        <div class="small">${esc(meta.note)}</div>
+        <p class="why"><strong>なぜ：</strong>${esc(it.why)}</p>
+        ${it.miss ? `<p class="miss"><strong>つまずきやすい点：</strong>${esc(it.miss)}</p>` : ""}
+      </div>
+
+      ${a.nextDays !== null ? `<p class="hint">
+        次回の出題は約 ${a.nextDays} 日後です（箱 ${a.box} / ${srs.MAX_BOX}）。
+      </p>` : ""}
+
+      ${lesson ? `
+        <details class="trouble info lesson-card mt" ${a.correct ? "" : "open"}>
+          <summary>解説：${esc(lesson.title)}</summary>
+          <div class="body">${lessonBody(lesson)}</div>
+        </details>` : ""}
+
+      ${it.tryIt ? `
+        <button class="btn block mt" data-action="tryIt" data-item="${esc(it.id)}">
+          ${esc(it.tryIt.label)}
+        </button>` : ""}
+
+      <div class="btn-row mt">
+        <button class="btn primary block" data-action="nextQuestion">
+          ${session.index + 1 >= session.queue.length ? "結果を見る" : "次の問題へ"}
+        </button>
+      </div>
+    </div>`;
+}
+
+function renderSessionEnd() {
+  const r = session.results;
+  const correct = r.filter((x) => x.correct).length;
+  const risky = r.filter((x) => x.category === "confident_wrong");
+
+  $("#sessionProgress").innerHTML = "";
+  $("#sessionBody").innerHTML = `
+    <h2 style="margin-top:0">演習おわり</h2>
+    <div class="stat-grid">
+      <div class="big-stat">
+        <div class="label">正答</div>
+        <div class="value accent">${correct}<span class="unit">/ ${r.length}</span></div>
+      </div>
+      <div class="big-stat">
+        <div class="label">危険な思い込み</div>
+        <div class="value" style="${risky.length ? "color:var(--danger)" : ""}">${risky.length}<span class="unit">件</span></div>
+      </div>
+    </div>
+
+    ${risky.length ? `
+      <div class="notice danger">
+        <strong>自信をもって間違えた項目：</strong>
+        <ul style="margin:6px 0 0;padding-left:1.2em">
+          ${risky.map((x) => `<li>${esc(x.q)}</li>`).join("")}
+        </ul>
+        <div class="small mt">これらは次回の演習で最初に出題されます。</div>
+      </div>` : ""}
+
+    <div class="btn-row mt">
+      <button class="btn primary block" data-action="endSession">学習画面に戻る</button>
+    </div>`;
+}
+
+/** 解答を採点して記録する */
+function submitAnswer(it, given, confident) {
+  let correct;
+  if (it.type === "numeric") {
+    correct = srs.numericCorrect(given, it.answer, it.tolerance ?? 0.05);
+  } else {
+    correct = given === it.answer;
+  }
+
+  const graded = srs.gradeItem(learning, it.id, correct, confident);
+  learning = graded.progress;
+  persistLearning();
+
+  session.answered = {
+    given,
+    correct,
+    category: graded.category,
+    box: graded.state.box,
+    nextDays: srs.BOX_DAYS[graded.state.box]
+  };
+  session.results.push({ id: it.id, q: it.q, correct, category: graded.category });
+  renderLearn();
+}
+
+/** 問題から計算タブへ条件を流し込む（応用・統合） */
+function applyTryIt(itemId) {
+  const it = ITEMS.find((x) => x.id === itemId);
+  if (!it || !it.tryIt) return;
+  const t = it.tryIt;
+  const base = newLine(1);
+  state.lines = [{
+    ...base,
+    name: "学習からの条件",
+    presetId: t.presetId || "",
+    nozzleType: t.nozzleType || base.nozzleType,
+    nozzleDiameter: t.nozzleDiameter ?? base.nozzleDiameter,
+    tipPressureOverride: t.tipPressureOverride ?? "",
+    flowMode: t.flowMode || "auto",
+    flowManual: t.flowManual ?? "",
+    flowStepLpm: t.flowStepLpm ?? 0,
+    segments: t.segments ? structuredClone(t.segments) : base.segments,
+    elevation: t.elevation ?? 0,
+    open: true
+  }];
+  session = null;
+  persist();
+  switchTab("panel-discharge");
+  renderAll();
+}
+
+/* =====================================================================
  * 設定画面
  * ===================================================================== */
 
@@ -1517,6 +1930,60 @@ function wireClicks() {
         }
         break;
 
+      /* ---- 学習 ---- */
+      case "startSession":
+        startSession(act.dataset.mode, act.dataset.domain);
+        break;
+
+      case "endSession":
+        session = null;
+        renderLearn();
+        window.scrollTo({ top: 0 });
+        break;
+
+      case "setConfidence":
+        session.confident = act.dataset.confident === "1";
+        renderSession();
+        break;
+
+      case "answer": {
+        const it = session.queue[session.index];
+        const raw = act.dataset.choice;
+        const given = it.type === "tf" ? raw === "true" : Number(raw);
+        submitAnswer(it, given, session.confident !== false);
+        break;
+      }
+
+      case "answerNumeric": {
+        const it = session.queue[session.index];
+        const el = $("#numericAnswer");
+        if (!el || el.value === "") { alert("数値を入力してください。"); return; }
+        submitAnswer(it, el.value, act.dataset.confident === "1");
+        break;
+      }
+
+      case "nextQuestion":
+        session.index += 1;
+        session.answered = null;
+        session.confident = undefined;
+        session.input = "";
+        renderLearn();
+        window.scrollTo({ top: 0 });
+        break;
+
+      case "tryIt":
+        applyTryIt(act.dataset.item);
+        break;
+
+      case "resetLearning":
+        if (confirm("学習の進捗（復習スケジュール・較正の記録）をすべて消去します。よろしいですか？")) {
+          learning = srs.initProgress();
+          persistLearning();
+          session = null;
+          renderLearn();
+        }
+        break;
+
       case "resetProducts":
         if (confirm("製品プリセットを同梱の初期データに戻します。"
                   + "追加・編集した内容は失われます。よろしいですか？")) {
@@ -1739,6 +2206,12 @@ function addTeam(data, rerender = true) {
 export async function init() {
   settings = store.getSettings();
   await products.loadProducts();
+
+  // 学習状況。保存形式が壊れていても起動を止めない
+  const savedLearning = store.getLearning();
+  learning = (savedLearning && savedLearning.items)
+    ? savedLearning
+    : srs.initProgress();
 
   const saved = store.getInputs();
   state = saved && Array.isArray(saved.lines) && saved.lines.length

@@ -9,7 +9,7 @@
  *   アセットを追加・変更したときは CACHE_VERSION を必ず上げること。
  * ===================================================================== */
 
-const CACHE_VERSION = "fire-pump-calc-v5";
+const CACHE_VERSION = "fire-pump-calc-v6";
 
 const PRECACHE = [
   "./",
@@ -23,6 +23,8 @@ const PRECACHE = [
   "./js/store.js",
   "./js/products.js",
   "./js/troubleshoot.js",
+  "./js/learn.js",
+  "./js/srs.js",
   "./data/products.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
