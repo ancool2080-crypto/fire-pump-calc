@@ -96,6 +96,9 @@ function defaultState() {
       distanceM: 100,
       relayDiameter: 65,
       relayCount: 5,
+      // 集水：摩擦損失を下げて流量を確保するための複数線送水
+      supplyMode: "single",
+      parallelLines: 2,
       relayAuto: true,
       flowLpm: 500,
       requiredInletPressure: 0.15,
@@ -1161,6 +1164,26 @@ function renderSourceForm() {
       <p class="hint">
         自動算出：${f(state.source.distanceM, 0)} m ÷ ${settings.hoseLength} m
         = ${calc.hoseCountFromDistance(state.source.distanceM, settings.hoseLength)} 本（四捨五入）
+        ${state.source.supplyMode === "parallel" ? "（1線あたりの本数）" : ""}
+      </p>
+    </div>
+
+    <div class="field">
+      <label>送水の線数（集水）</label>
+      ${choices("source.supplyMode", [
+        { value: "single",   label: "単線送水" },
+        { value: "parallel", label: "集水（複数線）" }
+      ])}
+      ${state.source.supplyMode === "parallel" ? `
+        <div class="mt">
+          ${choices("source.parallelLines",
+            [2, 3, 4].map((n) => ({ value: n, label: `${n} 線` })))}
+        </div>` : ""}
+      <p class="hint">
+        集水は、同じ口径・長さの線を並べて集水金具で合流させ、
+        <strong>摩擦損失を下げて流量を確保する</strong>ための手法です。
+        摩擦損失は流量の2乗で効くため、n 線に分けると 1/n² まで下がります
+        （2線で1/4、3線で1/9）。長距離送水・大量放水で有効です。
       </p>
     </div>
 
@@ -1174,6 +1197,77 @@ function renderSourceForm() {
       ${stepper("source.requiredInletPressure", { step: 0.05, min: 0, max: 1, unit: "MPa", digits: 2 })}
       <p class="hint">中継送水で受け側ポンプに必要な残圧。既定 0.15 MPa（要検証の参考値）。</p>
     </div>`;
+}
+
+/**
+ * 確保できる最大流量。
+ * 集水の目的は「摩擦損失を下げて流量を確保する」ことなので、
+ * 効果を圧力ではなく流量で示す。
+ */
+function renderSourceCapacity(r) {
+  if (r.maxFlow == null) return "";
+
+  const gain = (r.maxFlowSingle != null && r.maxFlowSingle > 0)
+    ? r.maxFlow / r.maxFlowSingle : 1;
+
+  return `
+    <div class="big-stat">
+      <div class="label">確保できる最大流量（必要残圧を保った上限）</div>
+      <div class="value ${r.flowExceedsCapacity ? "" : "blue"}"
+           style="${r.flowExceedsCapacity ? "color:var(--danger)" : ""}">
+        ${f(r.maxFlow, 0)}<span class="unit">L/min</span>
+      </div>
+      <div class="small muted">
+        消火栓圧力 ${f(r.hydrantPressure, 2)} MPa から、残圧 ${f(r.requiredInletPressure, 2)} MPa と
+        高低差を引いた分を摩擦損失に使い切る流量
+      </div>
+    </div>
+
+    ${r.flowExceedsCapacity ? `
+      <div class="notice danger">
+        <strong>設定した送水流量 ${f(r.flowLpm, 0)} L/min は上限を超えています。</strong><br>
+        この構成では ${f(r.maxFlow, 0)} L/min が限界です。
+        流量を下げるか、口径を上げるか、<strong>集水（複数線）で摩擦損失を下げて</strong>ください。
+      </div>` : ""}
+
+    ${r.lineCount > 1 ? `
+      <div class="notice info">
+        <strong>集水の効果：</strong>
+        1線なら ${f(r.maxFlowSingle, 0)} L/min が限界のところ、
+        ${r.lineCount}線にすることで <strong>${f(r.maxFlow, 0)} L/min</strong>
+        （${f(gain, 2)} 倍）まで送れます。<br>
+        <span class="small">
+          摩擦損失が 1/${r.lineCount * r.lineCount} になるため、
+          流量は理論上 ${r.lineCount} 倍まで伸びます
+          （集水金具の損失を見込むため実際はやや下回ります）。
+        </span>
+      </div>` : ""}`;
+}
+
+/** 集水の内訳（水利側） */
+function renderSourceParallel(r) {
+  const p = r.parallel;
+  return `
+    <details class="breakdown">
+      <summary>集水（${p.lineCount}線送水）の内訳</summary>
+      <div class="body">
+        <dl class="kv">
+          <dt>1線あたりの延長</dt><dd>${f(p.lengthM, 0)} m</dd>
+          <dt>1線あたりの分担流量</dt><dd>${f(p.perLineFlowLpm, 0)} L/min</dd>
+          <dt>1線で送った場合の摩擦損失</dt><dd>${f(p.singleTotal, 3)} MPa</dd>
+          <dt>${p.lineCount}線に分けた場合</dt><dd>${f(p.hoseLoss, 3)} MPa</dd>
+          ${p.fittingLoss > 0
+            ? `<dt>集水金具の損失</dt><dd>${f(p.fittingLoss, 3)} MPa</dd>` : ""}
+          <dt class="total">合計</dt>
+          <dd class="total">${f(r.friction.total, 3)} MPa（${f(p.ratio, 2)} 倍）</dd>
+        </dl>
+        <p class="hint">
+          各線の圧力降下が等しくなるように流量が分かれます。同一構成なら均等配分で、
+          合成抵抗は 1/n² になります。金具損失は設定画面で変更できます
+          （初期値は暫定値で、メーカー公表値ではありません）。
+        </p>
+      </div>
+    </details>`;
 }
 
 function renderSourceResult() {
@@ -1208,6 +1302,9 @@ function renderSourceResult() {
       <div class="small muted">残圧 ${f(r.requiredInletPressure, 2)} ＋ 摩擦損失 ${f(r.friction.total, 3)}
         ＋ 高低差 ${f(r.elevationPressure, 3)} MPa</div>
     </div>
+
+    ${renderSourceCapacity(r)}
+    ${r.parallel ? renderSourceParallel(r) : ""}
 
     ${r.limited ? `
       <div class="big-stat">
@@ -2314,6 +2411,8 @@ export async function init() {
   if (!state.multi) state.multi = defaultState().multi;
   if (!state.source) state.source = defaultState().source;
   if (!state.trouble) state.trouble = defaultState().trouble;
+  if (!state.source.supplyMode) state.source.supplyMode = "single";
+  if (!state.source.parallelLines) state.source.parallelLines = 2;
 
   // 後から追加した放水線の項目を補う（保存済みデータの移行）
   for (const line of state.lines || []) {

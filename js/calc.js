@@ -639,10 +639,71 @@ export function calcFoam(foam, totalFlowLpm, basePumpPressure, settings) {
  *    distanceM, relayDiameter, relayCount, flowLpm, requiredInletPressure,
  *    elevationM}
  */
+/**
+ * 水利側・中継側の送水管の摩擦損失。
+ *
+ * 集水（同じ口径・長さの線を n 本並べて集水金具で合流）は、
+ * 摩擦損失を下げて流量を確保するための水利側の手法。
+ * 同一経路 n 本なら合成抵抗は 1/n² になる。
+ *
+ * @returns {{friction:object, resistance:number, lineCount:number, parallel:object|null}}
+ */
+export function relayFriction(src, flowLpm, settings) {
+  const perLine = [{ diameter: src.relayDiameter, count: Number(src.relayCount) || 0 }];
+  const aSingle = segmentsResistance(perLine, settings);
+  const lineCount = src.supplyMode === "parallel"
+    ? Math.max(2, Math.min(6, Number(src.parallelLines) || 2))
+    : 1;
+
+  if (lineCount < 2) {
+    return {
+      friction: { ...segmentsFrictionLoss(perLine, flowLpm, settings), parallel: null },
+      resistance: aSingle,
+      lineCount: 1,
+      parallel: null
+    };
+  }
+
+  const { resistance, share } = parallelResistance(Array(lineCount).fill(aSingle));
+  const hoseLoss = resistance * flowLpm * flowLpm;
+  const fittingLoss = Number(settings.fittingLoss?.siamese) || 0;
+  const singleTotal = aSingle * flowLpm * flowLpm;
+
+  const lengthM = perLine[0].count * settings.hoseLength;
+  const breakdown = share.map((s, i) => {
+    const q = flowLpm * s;
+    return {
+      diameter: src.relayDiameter,
+      count: perLine[0].count,
+      lengthM,
+      k: settings.frictionK[src.relayDiameter] ?? null,
+      head: pressureToHead(aSingle * q * q),
+      pressure: aSingle * q * q,
+      lineIndex: i,
+      lineFlowLpm: q
+    };
+  });
+
+  return {
+    friction: { total: hoseLoss + fittingLoss, breakdown, parallel: true },
+    resistance,
+    lineCount,
+    parallel: {
+      lineCount,
+      perLineFlowLpm: flowLpm / lineCount,
+      hoseLoss,
+      fittingLoss,
+      singleTotal,
+      ratio: singleTotal > 0 ? hoseLoss / singleTotal : 1,
+      lengthM
+    }
+  };
+}
+
 export function calcWaterSource(src, settings) {
   const flowLpm = Number(src.flowLpm) || 0;
-  const segments = [{ diameter: src.relayDiameter, count: Number(src.relayCount) || 0 }];
-  const friction = segmentsFrictionLoss(segments, flowLpm, settings);
+  const relay = relayFriction(src, flowLpm, settings);
+  const friction = relay.friction;
 
   const elevationM = Number(src.elevationM) || 0;
   const elevationPressure = headToPressure(elevationM);
@@ -672,11 +733,40 @@ export function calcWaterSource(src, settings) {
     ? (volumeM3 * 1000) / flowLpm
     : null;
 
+  /* (4) 確保できる最大流量
+   *
+   * 集水の目的は「摩擦損失を下げて流量を確保すること」なので、
+   * 同じ元圧・同じ必要残圧のもとで何 L/min まで送れるかを求める。
+   *
+   *   元圧 − 残圧 − 高低差 − 金具損失 = 摩擦損失 = a・Q²
+   *   ⇒ Q_max = √( 使える圧力 / a )
+   *
+   * 1線の場合と並べた場合を両方求め、集水の効果を流量で示す。
+   */
+  const fittingLoss = relay.parallel ? relay.parallel.fittingLoss : 0;
+  const usable = isHydrant
+    ? hydrantPressure - inlet - elevationPressure - fittingLoss
+    : null;
+
+  const aSingle = segmentsResistance(
+    [{ diameter: src.relayDiameter, count: Number(src.relayCount) || 0 }], settings);
+
+  const maxFlow = (usable != null && usable > 0 && relay.resistance > 0)
+    ? Math.sqrt(usable / relay.resistance) : null;
+  const maxFlowSingle = (isHydrant && aSingle > 0)
+    ? (() => {
+        const u = hydrantPressure - inlet - elevationPressure;
+        return u > 0 ? Math.sqrt(u / aSingle) : 0;
+      })() : null;
+
   return {
     sourceType: src.sourceType,
     sourceLabel: typeDef.label || src.sourceType,
     flowLpm,
     friction,
+    relayResistance: relay.resistance,
+    lineCount: relay.lineCount,
+    parallel: relay.parallel,
     elevationM,
     elevationPressure,
     requiredInletPressure: inlet,
@@ -687,7 +777,11 @@ export function calcWaterSource(src, settings) {
     shortfall,
     limited,
     volumeM3,
-    sustainableMin
+    sustainableMin,
+    maxFlow,
+    maxFlowSingle,
+    /** 設定流量が確保できる上限を超えていないか */
+    flowExceedsCapacity: maxFlow != null && flowLpm > maxFlow
   };
 }
 

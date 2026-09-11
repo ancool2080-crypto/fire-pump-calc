@@ -462,6 +462,79 @@ console.log("\n■ 機能要件B：水利側");
   near(r.sustainableMin, 80, 1e-9, "防火水槽40m³ ÷ 500L/min = 80分");
 }
 
+console.log("\n■ 水利側の集水（摩擦損失を下げて流量を確保する）");
+{
+  const base = {
+    sourceType: "hydrant", hydrantDiameter: 150, hydrantPressure: 0.8,
+    volumeM3: 0, unlimited: false,
+    distanceM: 300, relayDiameter: 65, relayCount: 15,
+    flowLpm: 500, requiredInletPressure: 0.15, elevationM: 0
+  };
+  const single = calc.calcWaterSource({ ...base, supplyMode: "single" }, settings);
+  const dual   = calc.calcWaterSource({ ...base, supplyMode: "parallel", parallelLines: 2 }, settings);
+  const triple = calc.calcWaterSource({ ...base, supplyMode: "parallel", parallelLines: 3 }, settings);
+
+  const fitting = settings.fittingLoss.siamese;
+  near(dual.friction.total - fitting, single.friction.total / 4, 1e-9,
+       "2線集水で摩擦損失が1/4（金具損失を除く）");
+  near(triple.friction.total - fitting, single.friction.total / 9, 1e-9,
+       "3線集水で摩擦損失が1/9");
+  is(dual.lineCount, 2, "線数が記録される");
+  near(dual.parallel.perLineFlowLpm, 250, 1e-9, "1線あたり250 L/minを分担");
+
+  // 到達可能圧力が上がり、必要中継送水圧力が下がる
+  is(dual.reachablePressure > single.reachablePressure, true, "到達可能圧力が上がる");
+  is(dual.requiredRelayPressure < single.requiredRelayPressure, true,
+     "必要な中継送水圧力が下がる");
+
+  // 本題：確保できる最大流量が増える
+  is(dual.maxFlow > single.maxFlow, true, "確保できる最大流量が増える");
+  // 金具損失がなければ理論上ちょうど n 倍になるはず
+  const noFit = { ...settings, fittingLoss: { wye: 0, siamese: 0 } };
+  const d0 = calc.calcWaterSource({ ...base, supplyMode: "parallel", parallelLines: 2 }, noFit);
+  const s0 = calc.calcWaterSource({ ...base, supplyMode: "single" }, noFit);
+  near(d0.maxFlow / s0.maxFlow, 2, 1e-6, "金具損失なしなら最大流量はちょうど2倍");
+  const t0 = calc.calcWaterSource({ ...base, supplyMode: "parallel", parallelLines: 3 }, noFit);
+  near(t0.maxFlow / s0.maxFlow, 3, 1e-6, "3線なら3倍");
+
+  // 金具損失を見込むと理論値をわずかに下回る
+  is(dual.maxFlow / single.maxFlow < 2, true, "金具損失のぶん理論値をわずかに下回る");
+
+  // 最大流量の定義そのものの検算：その流量なら残圧がちょうど必要値になる
+  const atMax = calc.calcWaterSource(
+    { ...base, supplyMode: "parallel", parallelLines: 2, flowLpm: dual.maxFlow }, settings);
+  near(atMax.reachablePressure, atMax.requiredInletPressure, 1e-6,
+       "最大流量では到達可能圧力が必要残圧にちょうど一致する");
+}
+{
+  // 流量が上限を超えていれば警告フラグが立つ
+  const src = {
+    sourceType: "hydrant", hydrantDiameter: 150, hydrantPressure: 0.5,
+    volumeM3: 0, unlimited: false,
+    distanceM: 400, relayDiameter: 65, relayCount: 20,
+    flowLpm: 900, requiredInletPressure: 0.15, elevationM: 0,
+    supplyMode: "single"
+  };
+  const r = calc.calcWaterSource(src, settings);
+  is(r.flowExceedsCapacity, true, "上限を超える流量設定は検出される");
+  is(r.shortfall > 0, true, "同時に残圧不足としても検出される");
+
+  // 集水にすると解消するか
+  const fixed = calc.calcWaterSource({ ...src, supplyMode: "parallel", parallelLines: 3 }, settings);
+  is(fixed.flowExceedsCapacity, false, "3線集水にすれば同じ流量を確保できる");
+  is(fixed.shortfall, 0, "残圧不足も解消する");
+}
+{
+  // 非加圧水利（防火水槽）では最大流量は算出しない
+  const r = calc.calcWaterSource({
+    sourceType: "cistern", hydrantPressure: 0, volumeM3: 40, unlimited: false,
+    distanceM: 100, relayDiameter: 65, relayCount: 5,
+    flowLpm: 500, requiredInletPressure: 0.15, elevationM: 0, supplyMode: "single"
+  }, settings);
+  is(r.maxFlow, null, "元圧のない水利では最大流量を出さない");
+  near(r.sustainableMin, 80, 1e-9, "持続可能時間は従来どおり算出される");
+}
+
 console.log("\n■ ホース本数の自動算出");
 is(calc.hoseCountFromDistance(100, 20), 5, "100m ÷ 20m = 5本");
 is(calc.hoseCountFromDistance(90, 20), 5, "90m → 4.5 → 四捨五入で5本");
