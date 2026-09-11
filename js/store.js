@@ -13,7 +13,7 @@ import {
   COEFF_PRESETS, DEFAULT_COEFF_SET,
   DEFAULT_NOZZLE_TYPES, DEFAULT_CREW_THRESHOLDS,
   DEFAULT_FLOW_COEFF, DEFAULT_HOSE_LENGTH,
-  DEFAULT_PROPORTIONERS, WATER_SOURCE_TYPES
+  DEFAULT_PROPORTIONERS, WATER_SOURCE_TYPES, DEFAULT_FITTING_LOSS
 } from "./config.js";
 
 /** 深いコピー（構造化クローンが無い環境向けのフォールバック付き） */
@@ -35,6 +35,7 @@ export function defaultSettings() {
     hoseLength: DEFAULT_HOSE_LENGTH,
     proportioners: clone(DEFAULT_PROPORTIONERS),
     waterSourceTypes: clone(WATER_SOURCE_TYPES),
+    fittingLoss: clone(DEFAULT_FITTING_LOSS),
     /** 一度でも係数を編集したら false になる。結果画面の注意表示に使う */
     usingFactoryCoefficients: true
   };
@@ -44,8 +45,7 @@ const EMPTY = {
   settings: null,
   inputs: null,
   products: null,
-  favorites: [],
-  learning: null
+  favorites: []
 };
 
 let cache = null;
@@ -161,18 +161,6 @@ export function toggleFavorite(id) {
   else s.favorites.push(id);
   save();
   return s.favorites;
-}
-
-/* ---------- 学習状況（間隔反復のスケジュール） ---------- */
-
-export function getLearning() {
-  return load().learning || null;
-}
-
-export function setLearning(progress) {
-  const s = load();
-  s.learning = progress;
-  save();
 }
 
 /** 全消去（確認ダイアログ必須） */

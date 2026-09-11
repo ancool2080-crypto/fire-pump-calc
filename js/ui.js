@@ -19,8 +19,6 @@ import {
   COMPOUND_SYMPTOMS, PRESSURE_SYMPTOMS, VACUUM_REFERENCE,
   ENTRIES as TROUBLE_ENTRIES
 } from "./troubleshoot.js";
-import { DOMAINS, LESSONS, ITEMS, findLesson } from "./learn.js";
-import * as srs from "./srs.js";
 
 /* ---------------------------------------------------------------------
  * 状態
@@ -28,6 +26,25 @@ import * as srs from "./srs.js";
 
 let settings;
 let state;
+
+/** 二股分岐の枝1本 */
+function newBranch(n) {
+  return {
+    id: `br-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name: `枝${n}`,
+    presetId: "",
+    nozzleType: "straight",
+    nozzleDiameter: 19,
+    tipPressureOverride: "",
+    flowMode: "auto",
+    flowManual: "",
+    flowStepLpm: 0,
+    flowTargetLpm: "",
+    segments: [{ diameter: 50, count: 2 }],
+    elevation: 0,
+    open: true
+  };
+}
 
 function newLine(n) {
   return {
@@ -40,9 +57,19 @@ function newLine(n) {
     flowMode: "auto",
     flowManual: "",
     flowStepLpm: 0,      // ガンタイプの流量調整で選択中の段階 [L/min]
+    flowTargetLpm: "",   // 逆算モードの目標放水量 [L/min]
     segments: [{ diameter: 65, count: 3 }],
     elevation: 0,
     open: true,
+    // 送水側の構成：single = 単線 / parallel = 集水（複数線で送って合流）
+    supplyMode: "single",
+    parallelPaths: [
+      { segments: [{ diameter: 65, count: 5 }] },
+      { segments: [{ diameter: 65, count: 5 }] }
+    ],
+    // 末端の構成：single = 1ノズル / wye = 二股分岐
+    branchMode: "single",
+    branches: [newBranch(1), newBranch(2)],
     foam: {
       enabled: false,
       mixRate: 3,
@@ -185,7 +212,6 @@ export function renderAll() {
   renderTeams();
   renderMultiResult();
   renderTrouble();
-  renderLearn();
   renderSettings();
   renderResultBar();
 }
@@ -331,6 +357,22 @@ function renderLineBody(line, i, r) {
     </div>
 
     <div class="field">
+      <label>系統の構成</label>
+      <div class="field-label" style="margin-top:6px">ポンプ〜末端の送水</div>
+      ${choices(`${p}.supplyMode`, [
+        { value: "single",   label: "単線送水" },
+        { value: "parallel", label: "集水（複数線）" }
+      ])}
+      <div class="field-label" style="margin-top:10px">末端の放水</div>
+      ${choices(`${p}.branchMode`, [
+        { value: "single", label: "1ノズル" },
+        { value: "wye",    label: "二股分岐" }
+      ])}
+      <p class="hint">${esc(topologyDescription(line))}</p>
+    </div>
+
+    ${line.branchMode === "wye" ? "" : `
+    <div class="field">
       <label>ノズル：プリセットから選択</label>
       <select data-input="${p}.presetId" data-action="applyPreset" data-index="${i}">
         ${nozzleOptions}
@@ -366,28 +408,21 @@ function renderLineBody(line, i, r) {
       </p>
     </div>
 
-    ${renderFlowField(line, i, r, selected)}
+    ${renderFlowField(line, `${p}`, r, selected)}
+    `}
+
+    ${line.branchMode === "wye" ? renderBranchEditor(line, i, r) : ""}
 
     <div class="field">
-      <label>ホース構成（区間ごとに口径と本数を指定）</label>
-      ${line.segments.map((seg, si) => `
-        <div class="card" style="margin-bottom:8px;background:var(--bg)">
-          <div class="row" style="justify-content:space-between">
-            <span class="field-label" style="margin:0">区間 ${si + 1}</span>
-            ${line.segments.length > 1
-              ? `<button class="btn ghost danger" style="min-height:36px;padding:4px 10px"
-                   data-action="removeSegment" data-index="${i}" data-sub="${si}">削除</button>` : ""}
-          </div>
-          ${choices(`${p}.segments.${si}.diameter`,
-            HOSE_DIAMETERS.map((d) => ({ value: d, label: `${d}mm` })))}
-          <div class="mt">${stepper(`${p}.segments.${si}.count`, { step: 1, min: 0, max: 60, unit: "本" })}</div>
-          <p class="hint">${f(seg.count * settings.hoseLength, 0)} m（1本 ${settings.hoseLength}m）</p>
-        </div>`).join("")}
-      <button class="btn ghost block" data-action="addSegment" data-index="${i}">＋ 区間を追加（口径が変わる場合）</button>
+      <label>${line.branchMode === "wye" ? "幹線（ポンプ〜分岐金具）" : "ホース構成"}</label>
+      ${line.supplyMode === "parallel"
+        ? renderParallelEditor(line, i, r)
+        : segmentsEditor(`${p}.segments`, line.segments, {
+            addPath: `${p}.segments`, removePath: `${p}.segments` })}
     </div>
 
     <div class="field">
-      <label>高低差（上りが＋・下りが−）</label>
+      <label>高低差（上りが＋・下りが−）${line.branchMode === "wye" ? "／幹線側" : ""}</label>
       ${stepper(`${p}.elevation`, { step: 1, min: -200, max: 200, unit: "m" })}
       <p class="hint">補正圧力 ${f(r.elevationPressure, 3)} MPa（10m あたり約 0.098 MPa）</p>
     </div>
@@ -400,6 +435,137 @@ function renderLineBody(line, i, r) {
     <div class="sep"></div>
     <button class="btn danger block" data-action="removeLine" data-index="${i}">この放水線を削除</button>
   `;
+}
+
+/** 構成の説明文（いま何を計算しているのかを1行で示す） */
+function topologyDescription(line) {
+  const supply = line.supplyMode === "parallel"
+    ? `ポンプから${line.parallelPaths.length}本で送り集水金具で合流`
+    : "ポンプから1本で送水";
+  const end = line.branchMode === "wye"
+    ? `分岐金具で${line.branches.length}線に分けて放水`
+    : "ノズル1本で放水";
+  return `${supply} → ${end}。`;
+}
+
+/** 区間（口径・本数）の編集欄。幹線・枝・集水の各経路で共通に使う */
+function segmentsEditor(basePath, segments, { compact = false } = {}) {
+  return `
+    ${(segments || []).map((seg, si) => `
+      <div class="card" style="margin-bottom:8px;background:var(--bg)">
+        <div class="row" style="justify-content:space-between">
+          <span class="field-label" style="margin:0">区間 ${si + 1}</span>
+          ${segments.length > 1
+            ? `<button class="btn ghost danger" style="min-height:36px;padding:4px 10px"
+                 data-action="removeSegmentAt" data-path="${esc(basePath)}" data-sub="${si}">削除</button>` : ""}
+        </div>
+        ${choices(`${basePath}.${si}.diameter`,
+          HOSE_DIAMETERS.map((d) => ({ value: d, label: `${d}mm` })))}
+        <div class="mt">${stepper(`${basePath}.${si}.count`, { step: 1, min: 0, max: 60, unit: "本" })}</div>
+        <p class="hint">${f(seg.count * settings.hoseLength, 0)} m（1本 ${settings.hoseLength}m）</p>
+      </div>`).join("")}
+    <button class="btn ghost block" data-action="addSegmentAt" data-path="${esc(basePath)}">
+      ＋ 区間を追加${compact ? "" : "（口径が変わる場合）"}
+    </button>`;
+}
+
+/**
+ * 集水（並列送水）の編集欄。
+ * 同じ経路を n 本並べると摩擦損失は 1/n² に下がるため、その効果を併記する。
+ */
+function renderParallelEditor(line, i, r) {
+  const p = `lines.${i}`;
+  const par = r.friction.parallel;
+
+  return `
+    ${line.parallelPaths.map((path, pi) => `
+      <div class="card" style="margin-bottom:10px">
+        <div class="row" style="justify-content:space-between">
+          <span class="field-label" style="margin:0">送水線 ${pi + 1}
+            ${par ? `<span class="muted small">（${f(par.paths[pi]?.flowLpm, 0)} L/min）</span>` : ""}
+          </span>
+          ${line.parallelPaths.length > 2
+            ? `<button class="btn ghost danger" style="min-height:36px;padding:4px 10px"
+                 data-action="removePath" data-index="${i}" data-sub="${pi}">削除</button>` : ""}
+        </div>
+        ${segmentsEditor(`${p}.parallelPaths.${pi}.segments`, path.segments, { compact: true })}
+      </div>`).join("")}
+
+    <button class="btn ghost block" data-action="addPath" data-index="${i}">＋ 送水線を追加</button>
+
+    ${par ? `
+      <div class="notice info small mt">
+        <strong>集水の効果：</strong>
+        摩擦損失 ${f(par.singleTotal, 3)} MPa（1本で送った場合）
+        → <strong>${f(par.frictionOnly, 3)} MPa</strong>（${f(par.ratio, 2)} 倍）<br>
+        各経路の圧力降下が等しくなるように流量が分かれます。
+        同じ構成を2本並べると 1/4、3本なら 1/9 になります。
+        ${par.fittingLoss > 0
+          ? `<br>集水金具の損失 ${f(par.fittingLoss, 3)} MPa を加算しています。` : ""}
+      </div>` : ""}`;
+}
+
+/** 二股分岐の枝の編集欄 */
+function renderBranchEditor(line, i, r) {
+  const p = `lines.${i}`;
+
+  return `
+    <div class="field">
+      <label>分岐後の各線</label>
+      ${line.branches.map((br, bi) => {
+        const res = r.branches ? r.branches[bi] : null;
+        const bp = `${p}.branches.${bi}`;
+        return `
+        <div class="item" style="margin-bottom:10px">
+          <header data-action="toggleBranch" data-index="${i}" data-sub="${bi}">
+            <span class="title">${esc(br.name)}</span>
+            ${res && r.governingBranchId === br.id && line.branches.length > 1
+              ? `<span class="badge governing">反動力 最大</span>` : ""}
+            <span class="num">${res ? `${f(res.actualFlowLpm, 0)} L/min` : ""}</span>
+            <span class="muted">${br.open ? "▴" : "▾"}</span>
+          </header>
+          ${br.open ? `<div class="body">
+            <div class="field">
+              <label>名称</label>
+              ${textInput(`${bp}.name`, "枝1")}
+            </div>
+            <div class="field">
+              <label>ノズル種別</label>
+              ${choices(`${bp}.nozzleType`, Object.entries(settings.nozzleTypes)
+                .map(([k, v]) => ({ value: k, label: v.label })))}
+            </div>
+            <div class="field">
+              <label>ノズル口径</label>
+              ${choices(`${bp}.nozzleDiameter`,
+                [13, 17, 19, 21, 23].map((d) => ({ value: d, label: `${d}mm` })))}
+              <div class="mt">${stepper(`${bp}.nozzleDiameter`, { step: 1, min: 3, max: 60, unit: "mm" })}</div>
+            </div>
+            <div class="field">
+              <label>ノズル先端圧力</label>
+              ${stepper(`${bp}.tipPressureOverride`, { step: 0.05, min: 0, max: 3, unit: "MPa", digits: 2 })}
+              <p class="hint">0 のままで種別の既定値を使用します。</p>
+            </div>
+            ${renderFlowField(br, bp, res || {}, null, { branch: true })}
+            <div class="field">
+              <label>この枝のホース構成</label>
+              ${segmentsEditor(`${bp}.segments`, br.segments, { compact: true })}
+            </div>
+            <div class="field">
+              <label>この枝の高低差</label>
+              ${stepper(`${bp}.elevation`, { step: 1, min: -200, max: 200, unit: "m" })}
+            </div>
+            ${line.branches.length > 2
+              ? `<button class="btn danger block" data-action="removeBranch"
+                   data-index="${i}" data-sub="${bi}">この枝を削除</button>` : ""}
+          </div>` : ""}
+        </div>`;
+      }).join("")}
+      <button class="btn ghost block" data-action="addBranch" data-index="${i}">＋ 枝を追加</button>
+      <p class="hint">
+        分岐点の圧力は各枝に共通です。最も高い圧力を要する枝に合わせるため、
+        他の枝は流量が増える（スムースボア）か、絞りで余剰圧を捨てることになります。
+      </p>
+    </div>`;
 }
 
 /** 選択中のノズルが持つ流量調整の段階を返す（無ければ null） */
@@ -415,18 +581,45 @@ function flowStepsFor(line) {
  * 段階選択モードを用意し、選んだ値が摩擦損失・送水圧力・反動力・
  * 泡の原液量・複数隊の合計流量にそのまま反映される。
  */
-function renderFlowField(line, i, r, selected) {
-  const p = `lines.${i}`;
+function renderFlowField(line, p, r, selected, { branch = false } = {}) {
   const type = settings.nozzleTypes[line.nozzleType] || {};
   const steps = flowStepsFor(line);
   const isConstant = !!type.constantFlow;
 
   const modes = [{ value: "auto", label: "口径から算出" }];
   if (isConstant || steps) modes.push({ value: "steps", label: "流量調整" });
+  modes.push({ value: "target", label: "放水量から逆算" });
   modes.push({ value: "manual", label: "手動入力" });
 
   let body = "";
-  if (line.flowMode === "steps") {
+  if (line.flowMode === "target") {
+    // 目標放水量 → 必要先端圧力を逆算
+    const required = calc.requiredTipPressure(
+      line.flowTargetLpm, line.nozzleDiameter, settings.flowCoeff);
+    const tooHigh = required > 1.0;
+    const tooLow = required > 0 && required < 0.1;
+    const suggested = calc.requiredDiameter(
+      line.flowTargetLpm, type.tipPressure, settings.flowCoeff);
+
+    body = `
+      <div class="mt">
+        ${stepper(`${p}.flowTargetLpm`, { step: 10, min: 0, max: 6000, unit: "L/min" })}
+        ${Number(line.flowTargetLpm) > 0 ? `
+          <div class="notice ${tooHigh ? "danger" : tooLow ? "warn" : "info"} small mt">
+            <strong>逆算結果：</strong>
+            口径 ${line.nozzleDiameter}mm で ${f(line.flowTargetLpm, 0)} L/min を出すには
+            先端圧力 <strong>${f(required, 3)} MPa</strong> が必要です。<br>
+            <span class="small">
+              P = ( Q ÷ (${settings.flowCoeff} × D²) )²
+              ${tooHigh ? "／この圧力は実用域を超えています。口径の大きいノズルを検討してください。" : ""}
+              ${tooLow ? "／圧力が低すぎて噴霧性能が出ません。口径を絞るか放水量を上げてください。" : ""}
+            </span>
+            ${suggested > 0 ? `<br>
+              既定の先端圧力 ${f(type.tipPressure, 2)} MPa で同じ放水量を出すなら、
+              必要な口径は <strong>約 ${f(suggested, 1)} mm</strong> です。` : ""}
+          </div>` : `<p class="hint">目標とする放水量を入力してください。</p>`}
+      </div>`;
+  } else if (line.flowMode === "steps") {
     body = steps
       ? `<div class="mt">
            ${choices(`${p}.flowStepLpm`, steps.map((s) => ({
@@ -449,9 +642,14 @@ function renderFlowField(line, i, r, selected) {
   }
 
   let source;
-  if (r.flowMode === "steps") source = "（流量調整で設定）";
+  if (line.flowMode === "target") source = "（目標値から先端圧力を逆算）";
+  else if (line.flowMode === "steps") source = "（流量調整で設定）";
   else if (r.flowIsManual) source = "（手動）";
   else source = `（口径 ${line.nozzleDiameter}mm・${f(r.tipPressure, 2)}MPa からの理論値）`;
+
+  const applied = branch
+    ? (r.actualFlowLpm ?? r.flowLpm ?? 0)
+    : r.flowLpm;
 
   return `
     <div class="field">
@@ -459,7 +657,10 @@ function renderFlowField(line, i, r, selected) {
       ${choices(`${p}.flowMode`, modes)}
       ${body}
       <p class="hint">
-        適用値：<strong>${f(r.flowLpm, 0)} L/min</strong> ${source}
+        適用値：<strong>${f(applied, 0)} L/min</strong> ${source}
+        ${branch && r.actualFlowLpm != null && Math.abs(r.actualFlowLpm - (r.flowLpm ?? 0)) > 1
+          ? `<br>分岐点の圧力に合わせて ${f(r.flowLpm, 0)} → ${f(r.actualFlowLpm, 0)} L/min に変化します。`
+          : ""}
       </p>
       ${r.shutoff ? `<div class="notice danger small">
         <strong>流量 0（締切）です。</strong>
@@ -564,16 +765,26 @@ function renderDischargeResult() {
 
       <div class="stat-grid">
         <div class="big-stat">
-          <div class="label">放水量${L.flowMode === "steps" ? "（流量調整）" : ""}</div>
+          <div class="label">${L.branchMode === "wye" ? "総放水量（分岐合計）"
+            : L.flowMode === "steps" ? "放水量（流量調整）" : "放水量"}</div>
           <div class="value blue">${f(L.flowLpm, 0)}<span class="unit">L/min</span></div>
         </div>
         <div class="big-stat">
-          <div class="label">ノズル反動力</div>
+          <div class="label">ノズル反動力${L.branchMode === "wye" ? "（最大の枝）" : ""}</div>
           <div class="value">${f(L.reaction.newton, 0)}<span class="unit">N</span></div>
           <div class="small muted">${f(L.reaction.kgf, 1)} kgf
             ${L.reaction.mode === "flow" ? "／流量ベース" : "／口径ベース"}</div>
         </div>
       </div>
+
+      ${L.backCalculated ? `
+        <div class="notice info small">
+          <strong>放水量からの逆算中：</strong>
+          目標放水量を出すのに必要な先端圧力を求め、それを起点に送水圧力を算出しています。
+        </div>` : ""}
+
+      ${L.branchMode === "wye" ? renderWyeResult(L) : ""}
+      ${L.supplyMode === "parallel" && L.friction.parallel ? renderParallelResult(L) : ""}
 
       ${L.shutoff ? `
         <div class="notice danger">
@@ -704,6 +915,82 @@ function renderFlowStepComparison(L) {
       必要送水圧力と保持人員が減ります。</p>
     </div>
   </details>`;
+}
+
+/**
+ * 二股分岐の結果。
+ * 分岐点圧力は共通なので、各枝が「何を要求し、実際にどうなるか」を並べて示す。
+ */
+function renderWyeResult(L) {
+  return `
+    <div class="notice ${L.starvedBranches.length ? "danger" : "info"}">
+      <strong>分岐点の圧力：${f(L.wyePressure, 3)} MPa</strong><br>
+      <span class="small">
+        最も高い圧力を要求する枝に合わせています。
+        ${L.starvedBranches.length
+          ? `<strong>${esc(L.starvedBranches.join("・"))} は先端圧力が定格に届きません。</strong>
+             放水量を減らすか、枝のホースを短くしてください。`
+          : ""}
+      </span>
+    </div>
+
+    <div class="scroll-x">
+      <table class="data">
+        <thead>
+          <tr><th>枝</th><th>放水量</th><th>先端圧力</th><th>要求圧力</th><th>反動力</th><th>人員</th></tr>
+        </thead>
+        <tbody>
+          ${L.branches.map((b) => `
+            <tr style="${b.id === L.governingBranchId ? "background:rgba(255,107,53,.12)" : ""}">
+              <td>${esc(b.name)}${b.id === L.governingBranchId ? " ●" : ""}</td>
+              <td>${f(b.actualFlowLpm, 0)} L/min</td>
+              <td>${f(b.actualTipPressure, 3)} MPa
+                ${b.excessPressure > 0.01 ? `<br><span class="muted">(+${f(b.excessPressure, 2)})</span>` : ""}</td>
+              <td>${f(b.requiredWyePressure, 3)} MPa</td>
+              <td>${f(b.reaction.newton, 0)} N</td>
+              <td>${b.crew.crew} 名</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>
+    <p class="hint">
+      ● は反動力が最大の枝です。「要求圧力」が分岐点圧力より低い枝には余剰圧がかかります。
+      スムースボアの枝は余剰圧のぶん放水量が増え、定流量ノズルの枝は絞りで圧力を捨てます。
+    </p>`;
+}
+
+/** 集水（並列送水）の結果 */
+function renderParallelResult(L) {
+  const par = L.friction.parallel;
+  return `
+    <details class="breakdown">
+      <summary>集水（${par.paths.length}線送水）の内訳</summary>
+      <div class="body scroll-x">
+        <table class="data">
+          <thead><tr><th>送水線</th><th>延長</th><th>分担流量</th><th>圧力降下</th></tr></thead>
+          <tbody>
+            ${par.paths.map((p) => `
+              <tr>
+                <td>${p.index + 1}本目</td>
+                <td>${f(p.lengthM, 0)} m</td>
+                <td>${f(p.flowLpm, 0)} L/min</td>
+                <td>${f(p.pressure, 3)} MPa</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+        <dl class="kv mt">
+          <dt>1本で送った場合</dt><dd>${f(par.singleTotal, 3)} MPa</dd>
+          <dt>${par.paths.length}本に分けた場合</dt><dd>${f(par.frictionOnly, 3)} MPa</dd>
+          ${par.fittingLoss > 0
+            ? `<dt>集水金具の損失</dt><dd>${f(par.fittingLoss, 3)} MPa</dd>` : ""}
+          <dt class="total">低減率</dt><dd class="total">${f(par.ratio, 2)} 倍</dd>
+        </dl>
+        <p class="hint">
+          各経路の圧力降下が等しくなるように流量が分かれます。
+          合成抵抗は 1 ÷ (Σ 1/√a)² で求めており、同一経路を n 本並べると 1/n² になります。
+        </p>
+      </div>
+    </details>`;
 }
 
 function renderFoamResult(foam) {
@@ -1134,416 +1421,6 @@ function renderVacuumTable() {
 }
 
 /* =====================================================================
- * 学習タブ
- * ---------------------------------------------------------------------
- * 検索練習を主、解説を従に置く。既定の入口は「演習を始める」で、
- * 解説カードは必要になったとき（誤答後・自分から開いたとき）に読ませる。
- * ===================================================================== */
-
-let learning;          // 学習状況（srs の progress）
-let session = null;    // 進行中の演習セッション
-
-function persistLearning() {
-  store.setLearning(learning);
-}
-
-function renderLearn() {
-  if (session) {
-    $("#learnHome").hidden = true;
-    $("#learnSession").hidden = false;
-    renderSession();
-  } else {
-    $("#learnHome").hidden = false;
-    $("#learnSession").hidden = true;
-    renderLearnSummary();
-    renderCalibration();
-    renderLearnDomains();
-    renderLessonList();
-  }
-  renderDueBadge();
-}
-
-/** タブに復習件数のバッジを出す */
-function renderDueBadge() {
-  const btn = $("#tab-learn");
-  if (!btn) return;
-  const n = srs.dueItems(ITEMS, learning).length;
-  const old = btn.querySelector(".due-dot");
-  if (old) old.remove();
-  if (n > 0) {
-    const span = document.createElement("span");
-    span.className = "due-dot";
-    span.textContent = n > 99 ? "99+" : String(n);
-    btn.appendChild(span);
-  }
-}
-
-function renderLearnSummary() {
-  const s = srs.summary(ITEMS, learning);
-  $("#learnSummary").innerHTML = `
-    <div class="stat-grid">
-      <div class="big-stat">
-        <div class="label">今日の出題</div>
-        <div class="value accent">${s.dueCount}<span class="unit">問</span></div>
-      </div>
-      <div class="big-stat">
-        <div class="label">全体の定着度</div>
-        <div class="value blue">${Math.round(s.mastery * 100)}<span class="unit">%</span></div>
-        <div class="bar"><span style="width:${Math.round(s.mastery * 100)}%"></span></div>
-      </div>
-    </div>
-
-    ${s.risky > 0 ? `
-      <div class="notice danger">
-        <strong>自信をもって間違えた項目が ${s.risky} 件あります。</strong>
-        現場で最も危険な状態なので、優先的に出題します。
-      </div>` : ""}
-
-    <div class="btn-row mt">
-      <button class="btn primary block" data-action="startSession" data-mode="due">
-        ${s.dueCount > 0 ? `演習を始める（${Math.min(s.dueCount, 10)}問）` : "復習期限の問題はありません"}
-      </button>
-    </div>
-    <div class="btn-row">
-      <button class="btn" data-action="startSession" data-mode="all">全問からランダム10問</button>
-      ${s.risky > 0
-        ? `<button class="btn danger" data-action="startSession" data-mode="risky">思い込みだけ復習</button>`
-        : ""}
-    </div>
-    <p class="hint">
-      学習済み ${s.learned} / ${s.total} 問。
-      正解するほど次回の出題間隔が延びます（1日 → 3日 → 7日 → 16日 → 35日）。
-      間隔を空けて思い出すほうが、読み返すより定着することが分かっています。
-    </p>`;
-}
-
-function renderCalibration() {
-  const c = srs.calibration(learning);
-  const total = Object.values(c).reduce((a, b) => a + b, 0);
-  const cell = (key, title, desc) => {
-    const m = srs.CATEGORY_META[key];
-    return `<div class="cell ${m.tone}">
-      <div class="n">${c[key]}</div>
-      <div class="t">${esc(title)}</div>
-      <div class="d">${esc(desc)}</div>
-    </div>`;
-  };
-
-  $("#learnCalibration").innerHTML = total === 0
-    ? `<p class="muted">まだ解答がありません。演習を始めると、自信の申告と正誤のずれをここに表示します。</p>`
-    : `
-      <div class="calib">
-        ${cell("confident_correct", "自信あり・正解", "確かな知識")}
-        ${cell("confident_wrong",   "自信あり・不正解", "危険な思い込み。最優先で復習")}
-        ${cell("unsure_correct",    "自信なし・正解", "まぐれの可能性。未定着")}
-        ${cell("unsure_wrong",      "自信なし・不正解", "未学習。解説から")}
-      </div>
-      <p class="hint">
-        知識そのものより、<strong>自分がどこを分かっていないかを正しく把握できているか</strong>が
-        安全に直結します。右上（自信あり・不正解）はゼロを目指してください。
-      </p>`;
-}
-
-function renderLearnDomains() {
-  const m = srs.domainMastery(ITEMS, learning);
-  $("#learnDomains").innerHTML = Object.entries(DOMAINS).map(([k, d]) => {
-    const a = m[k] || { total: 0, learned: 0, risky: 0, mastery: 0 };
-    const pct = Math.round(a.mastery * 100);
-    return `
-      <div class="field">
-        <div class="row" style="justify-content:space-between">
-          <span class="field-label" style="margin:0">${esc(d.label)}</span>
-          <span class="small muted">${a.learned}/${a.total} 問　${pct}%</span>
-        </div>
-        <div class="bar"><span style="width:${pct}%"></span></div>
-        ${a.risky > 0 ? `<p class="hint" style="color:var(--danger)">思い込み ${a.risky} 件</p>` : ""}
-        <div class="btn-row mt">
-          <button class="btn ghost" data-action="startSession" data-mode="domain" data-domain="${esc(k)}">
-            この分野を演習
-          </button>
-        </div>
-      </div>`;
-  }).join("");
-}
-
-function renderLessonList() {
-  $("#lessonList").innerHTML = `
-    <p class="hint" style="margin-top:0">
-      先に問題を解いてから読むほうが記憶に残ります。詰まったときの参照用としてどうぞ。
-    </p>` +
-    Object.entries(DOMAINS).map(([k, d]) => {
-      const ls = LESSONS.filter((l) => l.domain === k);
-      if (!ls.length) return "";
-      return `
-      <details class="breakdown">
-        <summary>${esc(d.label)}（${ls.length}）</summary>
-        <div class="body">
-          ${ls.map((l) => `
-            <details class="trouble info lesson-card">
-              <summary>${esc(l.title)}</summary>
-              <div class="body">${lessonBody(l)}</div>
-            </details>`).join("")}
-        </div>
-      </details>`;
-    }).join("");
-}
-
-function lessonBody(l) {
-  return `
-    <h4>なぜそうなるか</h4>
-    <p>${esc(l.why)}</p>
-    <h4>式</h4>
-    <div class="formula">${esc(l.formula)}</div>
-    <h4>例</h4>
-    <p>${esc(l.example)}</p>
-    <h4>つまずきやすい点</h4>
-    <p class="muted">${esc(l.pitfall)}</p>`;
-}
-
-/* ---------- 演習セッション ---------- */
-
-function startSession(mode, domain) {
-  let pool = ITEMS;
-  if (mode === "domain") pool = ITEMS.filter((i) => i.domain === domain);
-  if (mode === "risky") {
-    pool = ITEMS.filter((i) => {
-      const s = learning.items[i.id];
-      return s && s.confidentWrong > 0 && s.box === 0;
-    });
-  }
-
-  let queue;
-  if (mode === "all") {
-    queue = pool.slice().sort(() => Math.random() - 0.5).slice(0, 10);
-  } else {
-    queue = srs.buildSession(pool, learning, 10);
-    // 期限が来ていないときは、その分野から補充して空振りさせない
-    if (!queue.length) queue = pool.slice().sort(() => Math.random() - 0.5).slice(0, 10);
-  }
-
-  if (!queue.length) {
-    alert("出題できる問題がありません。");
-    return;
-  }
-
-  session = { queue, index: 0, answered: null, input: "", results: [] };
-  renderLearn();
-  window.scrollTo({ top: 0 });
-}
-
-function renderSession() {
-  // 再描画で入力中の数値が消えないように退避する
-  const numEl = $("#numericAnswer");
-  if (numEl) session.input = numEl.value;
-
-  const it = session.queue[session.index];
-  if (!it) return renderSessionEnd();
-
-  const n = session.index + 1;
-  const total = session.queue.length;
-  $("#sessionProgress").innerHTML = `
-    <div class="progress-line">
-      <span>${n} / ${total} 問</span>
-      <span class="badge">${esc(DOMAINS[it.domain].short)}</span>
-      <span class="grow"></span>
-      <button class="btn ghost" style="min-height:34px;padding:2px 10px"
-              data-action="endSession">中断</button>
-    </div>
-    <div class="bar"><span style="width:${Math.round((session.index / total) * 100)}%"></span></div>`;
-
-  $("#sessionBody").innerHTML = session.answered
-    ? renderAnswered(it)
-    : renderQuestion(it);
-}
-
-function renderQuestion(it) {
-  let input = "";
-  if (it.type === "choice") {
-    input = it.choices.map((c, i) =>
-      `<button class="opt" data-action="answer" data-choice="${i}">${esc(c)}</button>`).join("");
-  } else if (it.type === "tf") {
-    input = `
-      <button class="opt" data-action="answer" data-choice="true">正しい</button>
-      <button class="opt" data-action="answer" data-choice="false">誤り</button>`;
-  } else {
-    input = `
-      <div class="row">
-        <input class="grow" type="number" step="any" inputmode="decimal"
-               id="numericAnswer" placeholder="数値を入力" value="${esc(session.input)}">
-        <span class="muted small">${esc(it.unit || "")}</span>
-      </div>`;
-  }
-
-  return `
-    <div class="qcard">
-      <div class="stem">${esc(it.q)}</div>
-      ${input}
-      <div class="sep"></div>
-      <div class="field-label">解答するときの自信は？</div>
-      <p class="hint" style="margin-top:0">
-        自信の有無も一緒に記録します。「自信があるのに間違えている」項目を
-        見つけ出すためで、正誤の判定には影響しません。
-      </p>
-      ${it.type === "numeric"
-        ? `<div class="btn-row">
-             <button class="btn primary" data-action="answerNumeric" data-confident="1">自信あり で解答</button>
-             <button class="btn" data-action="answerNumeric" data-confident="0">自信なし で解答</button>
-           </div>`
-        : `<div class="btn-row">
-             <button class="btn ${session.confident === false ? "" : "primary"}"
-                     data-action="setConfidence" data-confident="1">自信あり</button>
-             <button class="btn" data-action="setConfidence" data-confident="0">自信なし</button>
-           </div>
-           <p class="hint">自信を選んでから選択肢をタップしてください（既定は「自信あり」）。</p>`}
-    </div>`;
-}
-
-function renderAnswered(it) {
-  const a = session.answered;
-  const meta = srs.CATEGORY_META[a.category];
-  const lesson = it.lesson ? findLesson(it.lesson) : null;
-
-  let review = "";
-  if (it.type === "choice") {
-    review = it.choices.map((c, i) => {
-      const cls = i === it.answer ? "correct" : (i === a.given ? "wrong" : "");
-      const mark = i === it.answer ? "○" : (i === a.given ? "×" : "　");
-      return `<button class="opt ${cls}" disabled><span class="mark">${mark}</span>${esc(c)}</button>`;
-    }).join("");
-  } else if (it.type === "tf") {
-    const label = (v) => (v ? "正しい" : "誤り");
-    review = [true, false].map((v) => {
-      const cls = v === it.answer ? "correct" : (v === a.given ? "wrong" : "");
-      const mark = v === it.answer ? "○" : (v === a.given ? "×" : "　");
-      return `<button class="opt ${cls}" disabled><span class="mark">${mark}</span>${label(v)}</button>`;
-    }).join("");
-  } else {
-    review = `
-      <dl class="kv">
-        <dt>あなたの解答</dt><dd>${esc(a.given)} ${esc(it.unit || "")}</dd>
-        <dt>正解</dt><dd>${it.answer} ${esc(it.unit || "")}</dd>
-      </dl>`;
-  }
-
-  return `
-    <div class="qcard">
-      <div class="stem">${esc(it.q)}</div>
-      ${review}
-
-      <div class="feedback ${meta.tone}">
-        <h5>${a.correct ? "正解" : "不正解"} — ${esc(meta.label)}</h5>
-        <div class="small">${esc(meta.note)}</div>
-        <p class="why"><strong>なぜ：</strong>${esc(it.why)}</p>
-        ${it.miss ? `<p class="miss"><strong>つまずきやすい点：</strong>${esc(it.miss)}</p>` : ""}
-      </div>
-
-      ${a.nextDays !== null ? `<p class="hint">
-        次回の出題は約 ${a.nextDays} 日後です（箱 ${a.box} / ${srs.MAX_BOX}）。
-      </p>` : ""}
-
-      ${lesson ? `
-        <details class="trouble info lesson-card mt" ${a.correct ? "" : "open"}>
-          <summary>解説：${esc(lesson.title)}</summary>
-          <div class="body">${lessonBody(lesson)}</div>
-        </details>` : ""}
-
-      ${it.tryIt ? `
-        <button class="btn block mt" data-action="tryIt" data-item="${esc(it.id)}">
-          ${esc(it.tryIt.label)}
-        </button>` : ""}
-
-      <div class="btn-row mt">
-        <button class="btn primary block" data-action="nextQuestion">
-          ${session.index + 1 >= session.queue.length ? "結果を見る" : "次の問題へ"}
-        </button>
-      </div>
-    </div>`;
-}
-
-function renderSessionEnd() {
-  const r = session.results;
-  const correct = r.filter((x) => x.correct).length;
-  const risky = r.filter((x) => x.category === "confident_wrong");
-
-  $("#sessionProgress").innerHTML = "";
-  $("#sessionBody").innerHTML = `
-    <h2 style="margin-top:0">演習おわり</h2>
-    <div class="stat-grid">
-      <div class="big-stat">
-        <div class="label">正答</div>
-        <div class="value accent">${correct}<span class="unit">/ ${r.length}</span></div>
-      </div>
-      <div class="big-stat">
-        <div class="label">危険な思い込み</div>
-        <div class="value" style="${risky.length ? "color:var(--danger)" : ""}">${risky.length}<span class="unit">件</span></div>
-      </div>
-    </div>
-
-    ${risky.length ? `
-      <div class="notice danger">
-        <strong>自信をもって間違えた項目：</strong>
-        <ul style="margin:6px 0 0;padding-left:1.2em">
-          ${risky.map((x) => `<li>${esc(x.q)}</li>`).join("")}
-        </ul>
-        <div class="small mt">これらは次回の演習で最初に出題されます。</div>
-      </div>` : ""}
-
-    <div class="btn-row mt">
-      <button class="btn primary block" data-action="endSession">学習画面に戻る</button>
-    </div>`;
-}
-
-/** 解答を採点して記録する */
-function submitAnswer(it, given, confident) {
-  let correct;
-  if (it.type === "numeric") {
-    correct = srs.numericCorrect(given, it.answer, it.tolerance ?? 0.05);
-  } else {
-    correct = given === it.answer;
-  }
-
-  const graded = srs.gradeItem(learning, it.id, correct, confident);
-  learning = graded.progress;
-  persistLearning();
-
-  session.answered = {
-    given,
-    correct,
-    category: graded.category,
-    box: graded.state.box,
-    nextDays: srs.BOX_DAYS[graded.state.box]
-  };
-  session.results.push({ id: it.id, q: it.q, correct, category: graded.category });
-  renderLearn();
-}
-
-/** 問題から計算タブへ条件を流し込む（応用・統合） */
-function applyTryIt(itemId) {
-  const it = ITEMS.find((x) => x.id === itemId);
-  if (!it || !it.tryIt) return;
-  const t = it.tryIt;
-  const base = newLine(1);
-  state.lines = [{
-    ...base,
-    name: "学習からの条件",
-    presetId: t.presetId || "",
-    nozzleType: t.nozzleType || base.nozzleType,
-    nozzleDiameter: t.nozzleDiameter ?? base.nozzleDiameter,
-    tipPressureOverride: t.tipPressureOverride ?? "",
-    flowMode: t.flowMode || "auto",
-    flowManual: t.flowManual ?? "",
-    flowStepLpm: t.flowStepLpm ?? 0,
-    segments: t.segments ? structuredClone(t.segments) : base.segments,
-    elevation: t.elevation ?? 0,
-    open: true
-  }];
-  session = null;
-  persist();
-  switchTab("panel-discharge");
-  renderAll();
-}
-
-/* =====================================================================
  * 設定画面
  * ===================================================================== */
 
@@ -1554,6 +1431,7 @@ function renderSettings() {
   renderMiscForm();
   renderCrewForm();
   renderProportionerForm();
+  renderFittingForm();
   renderProductAdmin();
 }
 
@@ -1690,6 +1568,21 @@ function renderProportionerForm() {
       <div class="row">
         <input class="grow" type="number" step="0.05" inputmode="decimal"
                data-setting="proportioners.${k}.dP" value="${v.dP}">
+        <span class="muted small">MPa</span>
+      </div>
+    </div>`).join("");
+}
+
+function renderFittingForm() {
+  const host = $("#fittingForm");
+  if (!host) return;
+  const labels = { wye: "二股分岐金具", siamese: "集水金具" };
+  host.innerHTML = Object.entries(labels).map(([k, label]) => `
+    <div class="field">
+      <label>${esc(label)}</label>
+      <div class="row">
+        <input class="grow" type="number" step="0.005" min="0" inputmode="decimal"
+               data-setting="fittingLoss.${k}" value="${settings.fittingLoss?.[k] ?? 0}">
         <span class="muted small">MPa</span>
       </div>
     </div>`).join("");
@@ -1872,6 +1765,44 @@ function wireClicks() {
         state.lines[i].segments.splice(Number(act.dataset.sub), 1);
         afterChange(); break;
 
+      /* ---- 任意のパス上の区間（幹線・枝・集水経路で共通） ---- */
+      case "addSegmentAt":
+        getPath(act.dataset.path).push({ diameter: 50, count: 2 });
+        afterChange(); break;
+
+      case "removeSegmentAt":
+        getPath(act.dataset.path).splice(Number(act.dataset.sub), 1);
+        afterChange(); break;
+
+      /* ---- 二股分岐 ---- */
+      case "toggleBranch": {
+        const br = state.lines[i].branches[Number(act.dataset.sub)];
+        br.open = !br.open;
+        afterChange(); break;
+      }
+
+      case "addBranch":
+        state.lines[i].branches.push(newBranch(state.lines[i].branches.length + 1));
+        afterChange(); break;
+
+      case "removeBranch": {
+        const bs = state.lines[i].branches;
+        if (confirm(`「${bs[Number(act.dataset.sub)].name}」を削除します。よろしいですか？`)) {
+          bs.splice(Number(act.dataset.sub), 1);
+          afterChange();
+        }
+        break;
+      }
+
+      /* ---- 集水（並列送水） ---- */
+      case "addPath":
+        state.lines[i].parallelPaths.push({ segments: [{ diameter: 65, count: 5 }] });
+        afterChange(); break;
+
+      case "removePath":
+        state.lines[i].parallelPaths.splice(Number(act.dataset.sub), 1);
+        afterChange(); break;
+
       case "toggleFav":
         store.toggleFavorite(act.dataset.fav);
         afterChange(); break;
@@ -1927,60 +1858,6 @@ function wireClicks() {
         if (confirm("この製品プリセットを削除します。よろしいですか？")) {
           products.deleteNozzle(act.dataset.id);
           afterChange();
-        }
-        break;
-
-      /* ---- 学習 ---- */
-      case "startSession":
-        startSession(act.dataset.mode, act.dataset.domain);
-        break;
-
-      case "endSession":
-        session = null;
-        renderLearn();
-        window.scrollTo({ top: 0 });
-        break;
-
-      case "setConfidence":
-        session.confident = act.dataset.confident === "1";
-        renderSession();
-        break;
-
-      case "answer": {
-        const it = session.queue[session.index];
-        const raw = act.dataset.choice;
-        const given = it.type === "tf" ? raw === "true" : Number(raw);
-        submitAnswer(it, given, session.confident !== false);
-        break;
-      }
-
-      case "answerNumeric": {
-        const it = session.queue[session.index];
-        const el = $("#numericAnswer");
-        if (!el || el.value === "") { alert("数値を入力してください。"); return; }
-        submitAnswer(it, el.value, act.dataset.confident === "1");
-        break;
-      }
-
-      case "nextQuestion":
-        session.index += 1;
-        session.answered = null;
-        session.confident = undefined;
-        session.input = "";
-        renderLearn();
-        window.scrollTo({ top: 0 });
-        break;
-
-      case "tryIt":
-        applyTryIt(act.dataset.item);
-        break;
-
-      case "resetLearning":
-        if (confirm("学習の進捗（復習スケジュール・較正の記録）をすべて消去します。よろしいですか？")) {
-          learning = srs.initProgress();
-          persistLearning();
-          session = null;
-          renderLearn();
         }
         break;
 
@@ -2207,12 +2084,6 @@ export async function init() {
   settings = store.getSettings();
   await products.loadProducts();
 
-  // 学習状況。保存形式が壊れていても起動を止めない
-  const savedLearning = store.getLearning();
-  learning = (savedLearning && savedLearning.items)
-    ? savedLearning
-    : srs.initProgress();
-
   const saved = store.getInputs();
   state = saved && Array.isArray(saved.lines) && saved.lines.length
     ? { ...defaultState(), ...saved }
@@ -2226,6 +2097,25 @@ export async function init() {
   if (!state.multi) state.multi = defaultState().multi;
   if (!state.source) state.source = defaultState().source;
   if (!state.trouble) state.trouble = defaultState().trouble;
+
+  // 後から追加した放水線の項目を補う（保存済みデータの移行）
+  for (const line of state.lines || []) {
+    if (line.flowTargetLpm === undefined) line.flowTargetLpm = "";
+    if (!line.supplyMode) line.supplyMode = "single";
+    if (!line.branchMode) line.branchMode = "single";
+    if (!Array.isArray(line.parallelPaths) || line.parallelPaths.length < 2) {
+      line.parallelPaths = [
+        { segments: structuredClone(line.segments || [{ diameter: 65, count: 5 }]) },
+        { segments: structuredClone(line.segments || [{ diameter: 65, count: 5 }]) }
+      ];
+    }
+    if (!Array.isArray(line.branches) || line.branches.length < 2) {
+      line.branches = [newBranch(1), newBranch(2)];
+    }
+    for (const br of line.branches) {
+      if (br.flowTargetLpm === undefined) br.flowTargetLpm = "";
+    }
+  }
 
   // 選択肢から外れた旧値（例：消火栓口径 65mm）が保存されていると
   // どのボタンも選択されていない状態になるため既定値へ寄せる

@@ -29,7 +29,6 @@
   <button class="tab-btn" role="tab" id="tab-source"    aria-selected="false" data-panel="panel-source">水利側</button>
   <button class="tab-btn" role="tab" id="tab-multi"     aria-selected="false" data-panel="panel-multi">複数隊</button>
   <button class="tab-btn" role="tab" id="tab-trouble"   aria-selected="false" data-panel="panel-trouble">診断</button>
-  <button class="tab-btn" role="tab" id="tab-learn"     aria-selected="false" data-panel="panel-learn">学習</button>
   <button class="tab-btn" role="tab" id="tab-settings"  aria-selected="false" data-panel="panel-settings">設定</button>
 </nav>
 
@@ -139,42 +138,6 @@
 </section>
 
 <!-- =====================================================================
-     学習（水力学・物理・ポンプ構造・ポンプ運用）
-     ================================================================== -->
-<section class="panel" id="panel-learn" role="tabpanel" aria-labelledby="tab-learn" hidden>
-
-  <div id="learnHome">
-    <div class="card">
-      <h2>学習状況</h2>
-      <div id="learnSummary"></div>
-    </div>
-
-    <div class="card">
-      <h2>較正（自信と正誤のずれ）</h2>
-      <div id="learnCalibration"></div>
-    </div>
-
-    <div class="card">
-      <h2>分野別の習熟度</h2>
-      <div id="learnDomains"></div>
-    </div>
-
-    <div class="card">
-      <h2>解説を読む</h2>
-      <div id="lessonList"></div>
-    </div>
-  </div>
-
-  <div id="learnSession" hidden>
-    <div class="card">
-      <div id="sessionProgress"></div>
-      <div id="sessionBody"></div>
-    </div>
-  </div>
-
-</section>
-
-<!-- =====================================================================
      設定
      ================================================================== -->
 <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
@@ -224,6 +187,15 @@
   </div>
 
   <div class="card">
+    <h2>金具の局所損失</h2>
+    <div id="fittingForm"></div>
+    <p class="hint">
+      二股分岐金具・集水金具を通過する際の損失 [MPa]。送水圧力に加算されます。<br>
+      <strong>初期値はメーカー公表値ではありません。</strong>実測値・所属の基準値に差し替えてください。
+    </p>
+  </div>
+
+  <div class="card">
     <h2>製品プリセット</h2>
     <div id="productAdmin"></div>
   </div>
@@ -233,9 +205,6 @@
     <div class="btn-row">
       <button class="btn" id="exportBtn">設定を書き出し（JSON表示）</button>
       <button class="btn danger" id="resetSettingsBtn">係数を初期値に戻す</button>
-    </div>
-    <div class="btn-row mt">
-      <button class="btn danger" data-action="resetLearning">学習の進捗をリセット</button>
     </div>
     <div class="btn-row mt">
       <button class="btn danger block" id="clearAllBtn">保存データを全消去</button>

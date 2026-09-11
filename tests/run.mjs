@@ -8,10 +8,8 @@ import * as calc from "../js/calc.js";
 import {
   COEFF_PRESETS, DEFAULT_NOZZLE_TYPES, DEFAULT_CREW_THRESHOLDS,
   DEFAULT_FLOW_COEFF, DEFAULT_HOSE_LENGTH, DEFAULT_PROPORTIONERS, DEFAULT_REACTION_FLOW_COEFF,
-  WATER_SOURCE_TYPES, M_TO_MPA
+  WATER_SOURCE_TYPES, M_TO_MPA, DEFAULT_FITTING_LOSS
 } from "../js/config.js";
-import * as srs from "../js/srs.js";
-import { DOMAINS, LESSONS, ITEMS } from "../js/learn.js";
 
 let pass = 0, fail = 0;
 
@@ -35,7 +33,8 @@ const settings = {
   flowCoeff: DEFAULT_FLOW_COEFF,
   hoseLength: DEFAULT_HOSE_LENGTH,
   proportioners: structuredClone(DEFAULT_PROPORTIONERS),
-  waterSourceTypes: structuredClone(WATER_SOURCE_TYPES)
+  waterSourceTypes: structuredClone(WATER_SOURCE_TYPES),
+  fittingLoss: structuredClone(DEFAULT_FITTING_LOSS)
 };
 
 console.log("\n■ 単位換算");
@@ -167,6 +166,173 @@ console.log("\n■ ガンタイプの流量調整（定流量ノズル）");
   near(r.reaction.newton, 207.8, 1, "21mm・0.3MPa → 208 N（従来値のまま）");
 }
 
+console.log("\n■ 放水量からの逆算");
+{
+  // 逆算が順算の逆になっているか（往復で元に戻る）
+  const q = calc.nozzleFlow(21, 0.30, 2.00);
+  near(calc.requiredTipPressure(q, 21, 2.00), 0.30, 1e-9, "逆算→順算で元の圧力に戻る");
+  near(calc.requiredTipPressure(483, 21, 2.00), 0.2999, 0.002, "21mmで483L/min には約0.30MPa");
+  near(calc.requiredTipPressure(966, 21, 2.00), 1.1996, 0.01, "流量2倍には圧力4倍が必要");
+
+  // 必要口径の逆算
+  near(calc.requiredDiameter(483, 0.30, 2.00), 21, 0.1, "483L/minを0.30MPaで出すなら21mm");
+  near(calc.requiredDiameter(966, 0.30, 2.00), 29.7, 0.2, "流量2倍なら口径は√2倍");
+
+  // 異常値
+  near(calc.requiredTipPressure(0, 21, 2.00), 0, 1e-9, "流量0なら0");
+  near(calc.requiredDiameter(500, 0, 2.00), 0, 1e-9, "圧力0なら0");
+}
+{
+  // 逆算モードの放水線：目標流量から先端圧力が決まり、送水圧力に反映される
+  const line = {
+    id: "t", name: "逆算線", nozzleType: "straight", nozzleDiameter: 21,
+    tipPressureOverride: "", flowMode: "target", flowTargetLpm: 600, flowManual: "",
+    segments: [{ diameter: 65, count: 5 }], elevation: 0, foam: { enabled: false }
+  };
+  const r = calc.calcLine(line, settings);
+  near(r.flowLpm, 600, 1e-9, "放水量は目標どおり600 L/min");
+  near(r.tipPressure, calc.requiredTipPressure(600, 21, 2.00), 1e-9, "先端圧力が逆算される");
+  near(r.tipPressure, 0.4628, 0.002, "600L/min には約0.46MPa が必要");
+  is(r.backCalculated, true, "逆算フラグが立つ");
+  near(r.pumpPressure, r.tipPressure + r.friction.total, 1e-9, "送水圧力に逆算値が反映される");
+}
+
+console.log("\n■ 集水（並列送水）");
+{
+  // 同一経路を n 本並べると摩擦損失は 1/n²
+  const seg = [{ diameter: 65, count: 5 }];
+  const a = calc.segmentsResistance(seg, settings);
+  near(a * 480 * 480, calc.frictionLoss(settings.frictionK[65], 480, 100).pressure, 1e-9,
+       "抵抗係数からの損失が従来式と一致");
+
+  near(calc.parallelResistance([a, a]).resistance, a / 4, 1e-12, "同一経路2本で抵抗は1/4");
+  near(calc.parallelResistance([a, a, a]).resistance, a / 9, 1e-12, "同一経路3本で抵抗は1/9");
+
+  const two = calc.parallelResistance([a, a]);
+  near(two.share[0], 0.5, 1e-12, "同一経路なら流量は均等に分かれる");
+
+  // 経路が違うと、抵抗の小さいほうに多く流れる
+  const b = calc.segmentsResistance([{ diameter: 65, count: 10 }], settings); // 2倍の長さ
+  const mixed = calc.parallelResistance([a, b]);
+  is(mixed.share[0] > mixed.share[1], true, "短い経路のほうが多く流れる");
+  near(mixed.share[0] / mixed.share[1], Math.sqrt(2), 0.001, "流量比は抵抗比の平方根の逆数");
+  near(a * Math.pow(1000 * mixed.share[0], 2), b * Math.pow(1000 * mixed.share[1], 2), 1e-9,
+       "各経路の圧力降下が等しい");
+}
+{
+  // 集水した放水線：摩擦損失が単線の1/4に下がる
+  const base = {
+    id: "p", name: "集水線", nozzleType: "straight", nozzleDiameter: 21,
+    tipPressureOverride: "", flowMode: "manual", flowManual: 500, flowTargetLpm: "",
+    segments: [{ diameter: 65, count: 5 }], elevation: 0, foam: { enabled: false }
+  };
+  const single = calc.calcLine({ ...base, supplyMode: "single" }, settings);
+  const dual = calc.calcLine({
+    ...base, supplyMode: "parallel",
+    parallelPaths: [
+      { segments: [{ diameter: 65, count: 5 }] },
+      { segments: [{ diameter: 65, count: 5 }] }
+    ]
+  }, settings);
+
+  const fitting = settings.fittingLoss.siamese;
+  near(dual.friction.total - fitting, single.friction.total / 4, 1e-9,
+       "集水2線で摩擦損失が1/4になる（金具損失を除く）");
+  is(dual.friction.parallel.paths.length, 2, "経路が2本として記録される");
+  near(dual.friction.parallel.paths[0].flowLpm, 250, 1e-9, "各線が250 L/minずつ受け持つ");
+  is(dual.effectivePumpPressure < single.effectivePumpPressure, true, "送水圧力が下がる");
+
+  // 表示側との契約：単線・集水・分岐のいずれでも breakdown 配列を返すこと
+  // （集水で breakdown を返し忘れ、結果表示が描画されない不具合があったため）
+  for (const [label, res] of [["単線", single], ["集水", dual]]) {
+    is(Array.isArray(res.friction.breakdown), true, `${label}：friction.breakdown が配列`);
+    is(res.friction.breakdown.every((b) => "pressure" in b && "lengthM" in b), true,
+       `${label}：breakdown の各行に必要な項目がある`);
+  }
+}
+
+console.log("\n■ 二股分岐");
+{
+  const mkBranch = (id, name, d, count) => ({
+    id, name, nozzleType: "straight", nozzleDiameter: d,
+    tipPressureOverride: "", flowMode: "auto", flowManual: "", flowTargetLpm: "",
+    segments: [{ diameter: 50, count }], elevation: 0
+  });
+  const line = {
+    id: "w", name: "分岐線", branchMode: "wye", supplyMode: "single",
+    segments: [{ diameter: 65, count: 5 }], elevation: 0, foam: { enabled: false },
+    branches: [mkBranch("b1", "枝1", 19, 2), mkBranch("b2", "枝2", 19, 6)]
+  };
+  const r = calc.calcLine(line, settings);
+
+  is(r.branchMode, "wye", "二股分岐として計算される");
+  is(r.branches.length, 2, "枝が2本");
+
+  // 分岐点圧力は「より多くの圧力を要する枝」に一致する
+  const reqs = r.branches.map((b) => b.requiredWyePressure);
+  near(r.wyePressure, Math.max(...reqs), 1e-9, "分岐点圧力は最大要求値に一致");
+  is(reqs[1] > reqs[0], true, "ホースの長い枝2のほうが高い圧力を要求する");
+
+  // 共通圧力なので、抵抗の小さい枝1のほうが多く流れる
+  is(r.branches[0].actualFlowLpm > r.branches[1].actualFlowLpm, true,
+     "短い枝のほうが多く放水する");
+  near(r.flowLpm, r.branches[0].actualFlowLpm + r.branches[1].actualFlowLpm, 1e-9,
+       "総放水量は各枝の合計");
+
+  // 各枝で「先端圧力＋枝の摩擦損失＝分岐点圧力」が成立する
+  for (const b of r.branches) {
+    near(b.actualTipPressure + b.actualFriction, r.wyePressure, 1e-9,
+         `${b.name}：先端圧力＋摩擦＝分岐点圧力`);
+  }
+
+  // 送水圧力 = 分岐点圧力 + 幹線損失 + 金具損失
+  near(r.pumpPressure, r.wyePressure + r.friction.total + r.wyeLoss, 1e-9,
+       "送水圧力＝分岐点圧力＋幹線損失＋分岐金具損失");
+
+  // 幹線の摩擦は合計流量で計算されている
+  near(r.friction.total,
+       calc.frictionLoss(settings.frictionK[65], r.flowLpm, 100).pressure, 1e-9,
+       "幹線の損失は総流量で計算される");
+}
+{
+  // 定流量ノズルの枝は流量が変わらず、余剰圧は絞りで捨てる
+  const line = {
+    id: "w2", name: "分岐線", branchMode: "wye", supplyMode: "single",
+    segments: [{ diameter: 65, count: 2 }], elevation: 0, foam: { enabled: false },
+    branches: [
+      { id: "b1", name: "定流量", nozzleType: "variable", nozzleDiameter: 21,
+        tipPressureOverride: 0.5, flowMode: "steps", flowStepLpm: 200, flowManual: "",
+        segments: [{ diameter: 50, count: 2 }], elevation: 0 },
+      { id: "b2", name: "長い枝", nozzleType: "straight", nozzleDiameter: 21,
+        tipPressureOverride: "", flowMode: "auto", flowManual: "",
+        segments: [{ diameter: 50, count: 10 }], elevation: 0 }
+    ]
+  };
+  const r = calc.calcLine(line, settings);
+  near(r.branches[0].actualFlowLpm, 200, 1e-9, "定流量の枝は流量が変わらない");
+  is(r.branches[0].excessPressure > 0, true, "余剰圧が生じる（絞りで捨てる）");
+}
+{
+  // 高低差のある枝：分岐点圧力から高低差分が差し引かれる
+  const mk = (elev) => ({
+    id: "w3", name: "分岐線", branchMode: "wye", supplyMode: "single",
+    segments: [{ diameter: 65, count: 2 }], elevation: 0, foam: { enabled: false },
+    branches: [
+      { id: "b1", name: "平地", nozzleType: "straight", nozzleDiameter: 19,
+        tipPressureOverride: "", flowMode: "auto", flowManual: "",
+        segments: [{ diameter: 50, count: 2 }], elevation: 0 },
+      { id: "b2", name: "上階", nozzleType: "straight", nozzleDiameter: 19,
+        tipPressureOverride: "", flowMode: "auto", flowManual: "",
+        segments: [{ diameter: 50, count: 2 }], elevation: elev }
+    ]
+  });
+  const flat = calc.calcLine(mk(0), settings);
+  const up = calc.calcLine(mk(20), settings);
+  is(up.wyePressure > flat.wyePressure, true, "上階へ送る枝があると分岐点圧力が上がる");
+  is(up.branches[0].actualFlowLpm > up.branches[1].actualFlowLpm, true,
+     "高い位置の枝のほうが放水量は少なくなる");
+}
+
 console.log("\n■ 機能要件D：泡混合");
 {
   const line = {
@@ -236,139 +402,6 @@ console.log("\n■ 指示書の参考値セット（過小評価の確認）");
   const b = calc.frictionLoss(meta.frictionK[65], 1000, 20).pressure;
   const ratio = a / b;
   near(ratio, 18.2, 0.5, "K=2 は推奨値の約1/18（警告表示の根拠）");
-}
-
-console.log("\n■ 学習：間隔反復と較正");
-{
-  let p = srs.initProgress();
-  const now = Date.now();
-  const DAY = 86400000;
-
-  // 自信ありの正解を重ねると間隔が延びていく
-  let boxes = [];
-  for (let i = 0; i < 6; i++) {
-    p = srs.gradeItem(p, "x", true, true, now).progress;
-    boxes.push(srs.itemState(p, "x").box);
-  }
-  is(boxes.join(","), "1,2,3,4,5,5", "自信あり正解で箱が5まで上がり頭打ちになる");
-  near((srs.itemState(p, "x").due - now) / DAY, 35, 0.01, "箱5の次回出題は35日後");
-
-  // 自信なしの正解は箱3までしか進めない（望ましい困難）
-  let q = srs.initProgress();
-  for (let i = 0; i < 6; i++) q = srs.gradeItem(q, "y", true, false, now).progress;
-  is(srs.itemState(q, "y").box, srs.UNSURE_BOX_CAP, "自信なし正解は箱3で頭打ち");
-
-  // 自信あり・不正解は箱0へ戻り、思い込みとして記録される
-  let z = srs.gradeItem(p, "x", false, true, now);
-  is(z.category, "confident_wrong", "自信あり不正解は confident_wrong に分類される");
-  is(srs.itemState(z.progress, "x").box, 0, "箱0へ戻る");
-  is(srs.itemState(z.progress, "x").confidentWrong, 1, "思い込みとして計上される");
-  near((srs.itemState(z.progress, "x").due - now) / DAY, 0, 0.01, "箱0は即日再出題");
-}
-{
-  // 較正の2x2
-  let p = srs.initProgress();
-  p = srs.gradeItem(p, "a", true,  true,  Date.now()).progress;
-  p = srs.gradeItem(p, "b", false, true,  Date.now()).progress;
-  p = srs.gradeItem(p, "c", true,  false, Date.now()).progress;
-  p = srs.gradeItem(p, "d", false, false, Date.now()).progress;
-  const c = srs.calibration(p);
-  is(`${c.confident_correct}${c.confident_wrong}${c.unsure_correct}${c.unsure_wrong}`,
-     "1111", "自信×正誤が2x2に1件ずつ分類される");
-}
-{
-  // 出題順：思い込み -> 未学習 -> 通常復習
-  const items = [
-    { id: "i1", domain: "physics" },
-    { id: "i2", domain: "friction" },
-    { id: "i3", domain: "nozzle" }
-  ];
-  let p = srs.initProgress();
-  p = srs.gradeItem(p, "i3", false, true, Date.now()).progress;   // 思い込み
-  p = srs.gradeItem(p, "i1", true,  true, Date.now() - 86400000 * 40).progress; // 期限切れ
-  const order = srs.buildSession(items, p, 3).map((x) => x.id);
-  is(order[0], "i3", "思い込みの項目が最優先で出題される");
-  is(order.includes("i2"), true, "未学習の項目も出題対象に入る");
-}
-{
-  // 交互練習：同じ分野が連続しない
-  const items = [];
-  for (const d of ["physics", "friction", "nozzle"]) {
-    for (let i = 0; i < 3; i++) items.push({ id: `${d}${i}`, domain: d });
-  }
-  const order = srs.buildSession(items, srs.initProgress(), 6);
-  let consecutive = 0;
-  for (let i = 1; i < order.length; i++) {
-    if (order[i].domain === order[i - 1].domain) consecutive++;
-  }
-  is(consecutive, 0, "分野が連続せず交互に出題される");
-}
-{
-  // 数値解答の許容誤差
-  is(srs.numericCorrect(483, 483, 0.05), true, "ぴったりは正解");
-  is(srs.numericCorrect(470, 483, 0.05), true, "5%以内は正解");
-  is(srs.numericCorrect(400, 483, 0.05), false, "5%を超えると不正解");
-  is(srs.numericCorrect("abc", 483, 0.05), false, "数値以外は不正解");
-}
-
-console.log("\n■ 学習コンテンツの健全性");
-{
-  const ids = new Set();
-  let dupe = 0, badLesson = 0, badAnswer = 0, badDomain = 0;
-  for (const it of ITEMS) {
-    if (ids.has(it.id)) dupe++;
-    ids.add(it.id);
-    if (!DOMAINS[it.domain]) badDomain++;
-    if (it.lesson && !LESSONS.some((l) => l.id === it.lesson)) badLesson++;
-    if (it.type === "choice") {
-      if (!Array.isArray(it.choices) || !(it.answer >= 0 && it.answer < it.choices.length)) badAnswer++;
-    } else if (it.type === "tf") {
-      if (typeof it.answer !== "boolean") badAnswer++;
-    } else if (it.type === "numeric") {
-      if (!Number.isFinite(it.answer)) badAnswer++;
-    } else badAnswer++;
-    if (!it.why) badAnswer++;
-  }
-  is(dupe, 0, "問題IDに重複がない");
-  is(badDomain, 0, "全問が定義済みの分野に属している");
-  is(badLesson, 0, "参照している解説カードがすべて存在する");
-  is(badAnswer, 0, "全問の正解と解説が正しく設定されている");
-
-  const lessonIds = new Set();
-  let ldupe = 0, lbad = 0;
-  for (const l of LESSONS) {
-    if (lessonIds.has(l.id)) ldupe++;
-    lessonIds.add(l.id);
-    if (!DOMAINS[l.domain] || !l.why || !l.formula || !l.example || !l.pitfall) lbad++;
-  }
-  is(ldupe, 0, "解説カードIDに重複がない");
-  is(lbad, 0, "全解説カードに理屈・式・例・注意点が揃っている");
-
-  // 全分野に問題と解説がある
-  let emptyDomain = 0;
-  for (const d of Object.keys(DOMAINS)) {
-    if (!ITEMS.some((i) => i.domain === d)) emptyDomain++;
-    if (!LESSONS.some((l) => l.domain === d)) emptyDomain++;
-  }
-  is(emptyDomain, 0, "5分野すべてに問題と解説が存在する");
-  console.log(`  （解説 ${LESSONS.length} 枚 / 問題 ${ITEMS.length} 問）`);
-}
-{
-  // 学習コンテンツの数値がアプリの計算と一致しているか（内容の裏取り）
-  const byId = Object.fromEntries(ITEMS.map((i) => [i.id, i]));
-  near(calc.nozzleFlow(21, 0.30, 2.00), byId["q-nozzle-flow"].answer, 5,
-       "問題の答え（21mm/0.3MPa の放水量）が calc.js と一致");
-  near(calc.reactionForce(21, 0.30, 1.5708).newton, byId["q-react-bore"].answer, 1,
-       "問題の答え（21mm/0.3MPa の反動力）が calc.js と一致");
-  near(calc.reactionForceFromFlow(550, 0.5, 0.7454).newton, byId["q-react-gun-calc"].answer, 1,
-       "問題の答え（550L/min の反動力）が calc.js と一致");
-  near(calc.frictionLoss(settings.frictionK[65], 480, 100).pressure,
-       byId["q-fric-calc"].answer, 0.005,
-       "問題の答え（65mm/100m/480L/min の摩擦損失）が calc.js と一致");
-  near(calc.headToPressure(25), byId["q-head-1"].answer, 0.002,
-       "問題の答え（高低差25mの圧力）が calc.js と一致");
-  near(Math.pow(200 / 550, 2), byId["q-fric-throttle"].answer, 0.005,
-       "問題の答え（流量を絞ったときの損失比）が理論値と一致");
 }
 
 console.log(`\n===== 結果: ${pass} 件成功 / ${fail} 件失敗 =====\n`);
