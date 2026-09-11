@@ -15,6 +15,7 @@ import {
   DEFAULT_FLOW_COEFF, DEFAULT_HOSE_LENGTH,
   DEFAULT_PROPORTIONERS, WATER_SOURCE_TYPES, DEFAULT_FITTING_LOSS
 } from "./config.js";
+import { DEFAULT_PUMP_CLASS } from "./standards.js";
 
 /** 深いコピー（構造化クローンが無い環境向けのフォールバック付き） */
 function clone(obj) {
@@ -36,6 +37,7 @@ export function defaultSettings() {
     proportioners: clone(DEFAULT_PROPORTIONERS),
     waterSourceTypes: clone(WATER_SOURCE_TYPES),
     fittingLoss: clone(DEFAULT_FITTING_LOSS),
+    pumpClass: DEFAULT_PUMP_CLASS,
     /** 一度でも係数を編集したら false になる。結果画面の注意表示に使う */
     usingFactoryCoefficients: true
   };

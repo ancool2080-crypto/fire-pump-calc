@@ -10,6 +10,7 @@ import {
   DEFAULT_FLOW_COEFF, DEFAULT_HOSE_LENGTH, DEFAULT_PROPORTIONERS, DEFAULT_REACTION_FLOW_COEFF,
   WATER_SOURCE_TYPES, M_TO_MPA, DEFAULT_FITTING_LOSS
 } from "../js/config.js";
+import * as std from "../js/standards.js";
 
 let pass = 0, fail = 0;
 
@@ -331,6 +332,94 @@ console.log("\n■ 二股分岐");
   is(up.wyePressure > flat.wyePressure, true, "上階へ送る枝があると分岐点圧力が上がる");
   is(up.branches[0].actualFlowLpm > up.branches[1].actualFlowLpm, true,
      "高い位置の枝のほうが放水量は少なくなる");
+}
+
+console.log("\n■ 法令・公的基準との照合");
+{
+  // 連結送水管の設計送水圧力（規則第31条）の算定式と、本アプリの式が同型か
+  //   規則: 設計送水圧力 = (摩擦損失水頭 + 落差 + ノズル先端水頭) × 0.0098
+  //   本器: 送水圧力     = 先端圧力 + 摩擦損失 + 高低差補正
+  const frictionHead = 20, elevHead = 30, nozzleHead = 61.2;  // 0.6MPa ≒ 61.2m
+  const byRule = std.designSupplyPressure(frictionHead, elevHead, nozzleHead);
+  const byApp = calc.headToPressure(frictionHead) + calc.headToPressure(elevHead)
+              + calc.headToPressure(nozzleHead);
+  near(byApp, byRule, 0.002, "本アプリの送水圧力式が規則第31条の算定式と一致する");
+  near(calc.headToPressure(61.2), 0.60, 0.002, "0.6MPa はノズル先端水頭 61.2m に相当");
+}
+{
+  // 法定性能の判定
+  const a = std.checkFacility(0.20, 150, "hydrant1");
+  is(a.pressureOk && a.flowOk, true, "屋内消火栓1号：0.20MPa・150L/min は基準を満たす");
+  const b = std.checkFacility(0.15, 150, "hydrant1");
+  is(b.pressureTooLow, true, "0.17MPa未満は不足と判定される");
+  const c = std.checkFacility(0.8, 150, "hydrant1");
+  is(c.pressureTooHigh, true, "0.7MPa超は過大と判定される");
+  const d = std.checkFacility(0.3, 300, "outdoor");
+  is(d.flowOk, false, "屋外消火栓：350L/min未満は不足");
+  const e = std.checkFacility(0.6, 600, "renketsu");
+  is(e.pressureOk && e.flowOk, true, "連結送水管：0.6MPa・600L/min で基準を満たす");
+}
+{
+  // ホース使用圧力（東京消防庁報告で用いられた上限）
+  const over = std.checkHosePressure(1.8, [{ diameter: 65, count: 5 }]);
+  is(over.ok, false, "65mm で1.8MPa は使用圧力1.6MPaを超過");
+  near(over.excess, 0.2, 1e-9, "超過分が算出される");
+  const ok40 = std.checkHosePressure(1.9, [{ diameter: 40, count: 3 }]);
+  is(ok40.ok, true, "40mm の使用圧力は2.0MPaなので1.9MPaは範囲内");
+  // 混在時は低いほうが制約になる
+  const mix = std.checkHosePressure(1.8, [{ diameter: 40, count: 2 }, { diameter: 65, count: 5 }]);
+  is(mix.diameter, 65, "口径が混在する場合は使用圧力の低い65mmが制約になる");
+}
+{
+  // ポンプ級別（規格省令）との照合
+  const a2 = std.checkPumpClass(0.85, 2000, "A-2");
+  is(a2.ok, true, "A-2級：0.85MPa・2.0m³/min は規格放水性能の範囲内");
+  const over = std.checkPumpClass(1.6, 2000, "A-2");
+  is(over.pressureOver, true, "A-2級：1.6MPa は高圧放水圧力1.4MPaを超える");
+  const b2 = std.checkPumpClass(0.85, 1000, "B-2");
+  is(b2.pressureOver, false, "B-2級：0.85MPa は高圧1.0MPa以内");
+  is(std.PUMP_CLASSES["B-1"].ratedFlow, 1.5, "B-1級の規格放水量は1.5m³/min以上");
+}
+{
+  // 東京消防庁の実測（65mm1本＋分岐金具＋40mm2線）を本アプリで再現できるか
+  //   報告値: 各線3本延長で 流量491L/min（2線合計）・ノズル圧力0.68MPa
+  //   ここでは「分岐点圧力が共通」「枝は40mm3本」という構成が
+  //   本アプリの二股分岐で破綻なく計算できることを確認する。
+  const t = std.TFD_WYE_EXTENSION;
+  const mkBranch = (id) => ({
+    id, name: id, nozzleType: "variable", nozzleDiameter: 21,
+    tipPressureOverride: 0.7, flowMode: "steps",
+    flowStepLpm: t.atMax.flowLpm / 2, flowManual: "", flowTargetLpm: "",
+    segments: [{ diameter: t.branchDiameter, count: t.maxBranchHoses }], elevation: 0
+  });
+  const line = {
+    id: "tfd", name: "TFD構成", branchMode: "wye", supplyMode: "single",
+    segments: [{ diameter: t.trunk.diameter, count: t.trunk.count }],
+    elevation: 0, foam: { enabled: false },
+    branches: [mkBranch("b1"), mkBranch("b2")]
+  };
+  const r = calc.calcLine(line, settings);
+  near(r.flowLpm, t.atMax.flowLpm, 1, "2線合計流量が報告値491L/minと一致する構成");
+  is(r.wyePressure > 0.7, true, "分岐点圧力はノズル規定圧0.7MPaより高い");
+  is(r.pumpPressure > r.wyePressure, true, "送水圧力は分岐点圧力より高い");
+
+  // この構成でポンプ圧力が65mmの使用圧力を超えていないか
+  const hose = std.checkHosePressure(r.pumpPressure, line.segments);
+  is(hose.limit, t.pumpLimitMpa, "65mm の使用圧力上限1.6MPaが適用される");
+}
+{
+  // 東京消防庁のガンタイプノズル段階（115/230/360/475 @0.7MPa）での反動力
+  const g = std.TFD_GUN_NOZZLE;
+  is(g.steps.length, 4, "ガンタイプノズルは4段階");
+  const forces = g.steps.map((s) =>
+    calc.reactionForceFromFlow(s.flowLpm, g.ratedPressureMpa, 0.7454).newton);
+  is(forces.every((f, i) => i === 0 || f > forces[i - 1]), true,
+     "段階が上がるほど反動力が大きくなる");
+  // 最大段（475L/min・0.7MPa）の理論反動力
+  near(forces[3], 0.7454 * 475 * Math.sqrt(0.7), 1e-9, "475L/min時の理論反動力");
+  // 東京消防庁の知見：シャット／オープン時の瞬間変化はこれをさらに上回りうる
+  is(std.TFD_NOZZLE_HOLD_FINDINGS.shutOpenTransientN > forces[3], true,
+     "シャット/オープン時の瞬間値(400N)は静定時の理論反動力を上回る");
 }
 
 console.log("\n■ 機能要件D：泡混合");

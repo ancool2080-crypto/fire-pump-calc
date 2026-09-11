@@ -28,7 +28,6 @@
       "note": "呼び径のみで運用する場合の標準値。特定製品の仕様ではない"
     }
   ],
-
   "nozzles": [
     {
       "id": "gen-tip-13",
@@ -105,7 +104,6 @@
       "verified": false,
       "specNote": ""
     },
-
     {
       "id": "ts-4023",
       "mfr": "tokyo-siren",
@@ -226,7 +224,6 @@
       "verified": false,
       "specNote": "数値仕様がサイト上に未掲載"
     },
-
     {
       "id": "yone-cf-65",
       "mfr": "yone",
@@ -237,7 +234,12 @@
       "nominalMm": 65,
       "ratedPressureMpa": 0.5,
       "ratedFlowLpm": 550,
-      "flowStepsLpm": [0, 200, 360, 550],
+      "flowStepsLpm": [
+        0,
+        200,
+        360,
+        550
+      ],
       "massKg": 1.1,
       "url": "https://www.yone-co.co.jp/products/ff/nozzle/coolfighter/",
       "verified": true,
@@ -268,8 +270,18 @@
       "nominalMm": 65,
       "ratedPressureMpa": 0.7,
       "ratedFlowLpm": 470,
-      "flowStepsLpm": [110, 230, 360, 470],
-      "flowByTipLpm": { "8": 110, "12": 230, "15": 360, "17": 470 },
+      "flowStepsLpm": [
+        110,
+        230,
+        360,
+        470
+      ],
+      "flowByTipLpm": {
+        "8": 110,
+        "12": 230,
+        "15": 360,
+        "17": 470
+      },
       "massKg": null,
       "url": "https://www.yone-co.co.jp/products/ff/nozzle/quadra/",
       "verified": false,
@@ -285,7 +297,12 @@
       "nominalMm": 65,
       "ratedPressureMpa": 0.7,
       "ratedFlowLpm": null,
-      "flowStepsLpm": [0, 150, 300, 450],
+      "flowStepsLpm": [
+        0,
+        150,
+        300,
+        450
+      ],
       "massKg": null,
       "url": "",
       "verified": false,
@@ -395,9 +412,29 @@
       "url": "https://www.yone-co.co.jp/products/disaster_prevention/safepipe/",
       "verified": true,
       "specNote": "最大放水量 550〜600 L/min、全長 643mm（標準L）/ 500mm（ショートS）"
+    },
+    {
+      "id": "tfd-gun-4step",
+      "mfr": "generic",
+      "name": "ガンタイプノズル（東京消防庁 検証機）",
+      "model": "",
+      "type": "variable",
+      "nozzleDiameterMm": null,
+      "nominalMm": 65,
+      "ratedPressureMpa": 0.7,
+      "ratedFlowLpm": 475,
+      "flowStepsLpm": [
+        115,
+        230,
+        360,
+        475
+      ],
+      "massKg": null,
+      "url": "https://www.tfd.metro.tokyo.lg.jp/content/safetyreport/000006077.pdf",
+      "verified": true,
+      "specNote": "東京消防庁 消防技術安全所報告 第44号（平成19年）の検証機。ノズル元圧0.7MPa、4段階（115/230/360/475 L/min）。到達距離 30/40/48/50m（カタログ値・仰角32度）"
     }
   ],
-
   "hoses": [
     {
       "id": "hose-40",
@@ -444,19 +481,27 @@
       "specNote": "長距離中継送水用"
     }
   ],
-
   "proportioners": [
     {
       "id": "ts-4017",
       "mfr": "tokyo-siren",
       "name": "ラインプロポーショナー",
       "model": "TS-4017",
-      "mixRatesPct": [3, 6],
-      "flowLpm": [200, 400],
+      "mixRatesPct": [
+        3,
+        6
+      ],
+      "flowLpm": [
+        200,
+        400
+      ],
       "inletPressureMpa": 0.7,
       "outletPressureMpa": 0.35,
       "pressureDropMpa": 0.35,
-      "portMm": ["65x65", "50x50"],
+      "portMm": [
+        "65x65",
+        "50x50"
+      ],
       "massKg": 2.8,
       "url": "https://www.tokyo-siren.co.jp/items/happoukigu/ts-4017/",
       "verified": true,

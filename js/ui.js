@@ -19,6 +19,7 @@ import {
   COMPOUND_SYMPTOMS, PRESSURE_SYMPTOMS, VACUUM_REFERENCE,
   ENTRIES as TROUBLE_ENTRIES
 } from "./troubleshoot.js";
+import * as std from "./standards.js";
 
 /* ---------------------------------------------------------------------
  * 状態
@@ -783,6 +784,8 @@ function renderDischargeResult() {
           目標放水量を出すのに必要な先端圧力を求め、それを起点に送水圧力を算出しています。
         </div>` : ""}
 
+      ${renderStandardsCheck(L)}
+
       ${L.branchMode === "wye" ? renderWyeResult(L) : ""}
       ${L.supplyMode === "parallel" && L.friction.parallel ? renderParallelResult(L) : ""}
 
@@ -797,7 +800,28 @@ function renderDischargeResult() {
           必要保持人員の目安：<strong>${L.crew.crew} 名</strong>（${esc(L.crew.note)}）<br>
           <span class="small">反動力は損失を考慮しない理論値です。実測とは差異があり、
           目安人数のしきい値とあわせて<strong>要検証の参考値</strong>です。</span>
-        </div>`}
+        </div>
+        <details class="breakdown">
+          <summary>この反動力が示していないもの（東京消防庁の検証より）</summary>
+          <div class="body small">
+            東京消防庁は、筒先員が実際に受ける力を<strong>「ノズル保持力」</strong>と定義し、
+            これが噴射反力だけではないことを実測で示しています。
+            <p>「従来はノズル保持者に作用する力として噴射による反動のみを考えていたが、
+            実際にはホースが曲がることで引き戻される力と、ホースが伸びることで
+            押し出される力が複雑に作用している」</p>
+            <dl class="kv">
+              <dt>流量ダイヤル切替時の保持力の変化</dt>
+              <dd>概ね ${std.TFD_NOZZLE_HOLD_FINDINGS.dialChangeMaxN} N 以下</dd>
+              <dt>シャット／オープン時の瞬間変化</dt>
+              <dd>最大 ${std.TFD_NOZZLE_HOLD_FINDINGS.shutOpenTransientN} N 以上</dd>
+            </dl>
+            <p><strong>本アプリが表示している ${f(L.reaction.newton, 0)} N は静定状態の理論値です。</strong>
+            ノズルを急閉止・急開放した瞬間には、これを上回る力が働きます
+            （水撃によるもので、ゆっくり操作すると小さくなります）。
+            人員配置は静定時の値だけで判断しないでください。</p>
+            <p class="muted">出典：${esc(std.TFD_NOZZLE_HOLD_FINDINGS.source)}</p>
+          </div>
+        </details>`}
       ${L.constantFlow && L.flowMode === "steps" ? renderFlowStepComparison(L) : ""}
 
       <details class="breakdown">
@@ -991,6 +1015,58 @@ function renderParallelResult(L) {
         </p>
       </div>
     </details>`;
+}
+
+/**
+ * 法令・公的基準に照らした自動チェック。
+ *   - ホースの使用圧力（東京消防庁報告で用いられた上限）
+ *   - ポンプの級別性能（動力消防ポンプの規格省令）
+ * いずれも根拠がある値なので、超過は明確な警告として出す。
+ */
+function renderStandardsCheck(L) {
+  const out = [];
+
+  // 集水時は各経路の口径、通常は幹線の区間を見る
+  const segs = L.friction.parallel
+    ? L.friction.parallel.paths.flatMap((p) => p.segments || [])
+    : (state.lines.find((x) => x.id === L.id)?.segments || []);
+
+  const hose = std.checkHosePressure(L.effectivePumpPressure, segs);
+  if (hose && !hose.ok) {
+    out.push(`
+      <div class="notice danger">
+        <strong>ホースの使用圧力を超えています。</strong><br>
+        送水圧力 ${f(L.effectivePumpPressure, 2)} MPa は
+        ${hose.diameter}mm ホースの使用圧力 ${f(hose.limit, 1)} MPa を
+        ${f(hose.excess, 2)} MPa 超過しています。
+        ホース本数を減らす、口径を上げる、放水量を絞るなど構成を見直してください。
+        <div class="small mt">
+          ${hose.verified
+            ? `出典：東京消防庁 消防技術安全所報告 第44号（${hose.diameter}mm の使用圧力として ${hose.limit} MPa）`
+            : `※ ${hose.diameter}mm の使用圧力は公表値を確認できていないため 65mm と同等として扱っています。`}
+        </div>
+      </div>`);
+  }
+
+  const pc = std.checkPumpClass(L.effectivePumpPressure, L.flowLpm, settings.pumpClass);
+  if (pc && !pc.ok) {
+    out.push(`
+      <div class="notice ${pc.pressureOver || pc.flowOver ? "danger" : "warn"}">
+        <strong>${esc(pc.label)}の規格性能を超えています。</strong><br>
+        ${pc.pressureOver
+          ? `送水圧力 ${f(L.effectivePumpPressure, 2)} MPa ＞
+             高圧放水圧力 ${f(pc.highPressure ?? pc.ratedPressure, 2)} MPa<br>` : ""}
+        ${pc.flowOver
+          ? `総放水量 ${f(L.flowLpm / 1000, 2)} m³/min ＞
+             規格放水量 ${f(pc.ratedFlow, 2)} m³/min<br>` : ""}
+        <span class="small">
+          圧力と流量は同時には両立しません（高圧側では放水量が下がります）。
+          出典：動力消防ポンプの技術上の規格を定める省令（昭和61年自治省令第24号）
+        </span>
+      </div>`);
+  }
+
+  return out.join("");
 }
 
 function renderFoamResult(foam) {
@@ -1431,6 +1507,8 @@ function renderSettings() {
   renderMiscForm();
   renderCrewForm();
   renderProportionerForm();
+  renderPumpClassForm();
+  renderStandardsRef();
   renderFittingForm();
   renderProductAdmin();
 }
@@ -1571,6 +1649,145 @@ function renderProportionerForm() {
         <span class="muted small">MPa</span>
       </div>
     </div>`).join("");
+}
+
+function renderPumpClassForm() {
+  const host = $("#pumpClassForm");
+  if (!host) return;
+  host.innerHTML = `
+    <select data-setting-str="pumpClass">
+      ${Object.entries(std.PUMP_CLASSES).map(([k, c]) => `
+        <option value="${esc(k)}" ${settings.pumpClass === k ? "selected" : ""}>
+          ${esc(c.label)}　規格 ${c.ratedPressure}MPa / ${c.ratedFlow}m³/min以上
+        </option>`).join("")}
+    </select>
+    ${(() => {
+      const c = std.PUMP_CLASSES[settings.pumpClass];
+      if (!c) return "";
+      return `<dl class="kv mt">
+        <dt>規格放水圧力</dt><dd>${c.ratedPressure} MPa</dd>
+        <dt>規格放水量</dt><dd>${c.ratedFlow} m³/min 以上</dd>
+        ${c.highPressure != null ? `
+          <dt>高圧放水圧力</dt><dd>${c.highPressure} MPa</dd>
+          <dt>高圧放水量</dt><dd>${c.highFlow} m³/min 以上</dd>` : ""}
+      </dl>
+      ${c.note ? `<p class="hint">${esc(c.note)}</p>` : ""}`;
+    })()}`;
+}
+
+function renderStandardsRef() {
+  const host = $("#standardsRef");
+  if (!host) return;
+  host.innerHTML = `
+    <p class="small muted" style="margin-top:0">
+      以下は法令または公的機関の公表資料に根拠がある値です。
+      他の係数と異なり、所属基準へ差し替える前提の暫定値ではありません。
+    </p>
+
+    <details class="breakdown">
+      <summary>消防用設備等の法定性能（ノズル先端において）</summary>
+      <div class="body scroll-x">
+        <table class="data">
+          <thead><tr><th>設備</th><th>放水圧力</th><th>放水量</th><th>根拠</th></tr></thead>
+          <tbody>
+            ${std.FACILITY_STANDARDS.map((s) => `
+              <tr>
+                <td>${esc(s.label)}</td>
+                <td>${s.minPressure} MPa 以上${s.maxPressure ? `<br>${s.maxPressure} MPa 以下` : ""}</td>
+                <td>${s.minFlow} L/min 以上</td>
+                <td style="text-align:left;white-space:normal">${esc(s.article)}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+        ${std.FACILITY_STANDARDS.map((s) =>
+          `<p class="hint">${esc(s.label)}：${esc(s.note)}</p>`).join("")}
+      </div>
+    </details>
+
+    <details class="breakdown">
+      <summary>動力消防ポンプの級別性能（規格省令）</summary>
+      <div class="body scroll-x">
+        <table class="data">
+          <thead><tr><th>級別</th><th>規格圧力</th><th>規格放水量</th><th>高圧圧力</th><th>高圧放水量</th></tr></thead>
+          <tbody>
+            ${Object.entries(std.PUMP_CLASSES).map(([k, c]) => `
+              <tr style="${settings.pumpClass === k ? "background:rgba(255,107,53,.12)" : ""}">
+                <td>${esc(c.label)}${settings.pumpClass === k ? " ●" : ""}</td>
+                <td>${c.ratedPressure} MPa</td>
+                <td>${c.ratedFlow} 以上</td>
+                <td>${c.highPressure ?? "—"}</td>
+                <td>${c.highFlow ?? "—"}</td>
+              </tr>`).join("")}
+          </tbody>
+        </table>
+        <p class="hint">
+          単位は圧力 MPa・放水量 m³/min。消防ポンプ自動車はB-1級以上、
+          可搬消防ポンプはB-2級以下が主に使用されます。
+          出典：動力消防ポンプの技術上の規格を定める省令（昭和61年10月15日 自治省令第24号）。
+          日本消防検定協会の講座資料と仙台市消防局の技術基準の2件で同一値を確認しています。
+        </p>
+      </div>
+    </details>
+
+    <details class="breakdown">
+      <summary>消防用ホースの使用圧力</summary>
+      <div class="body">
+        <dl class="kv">
+          ${Object.entries(std.HOSE_WORKING_PRESSURE).map(([d, p]) => `
+            <dt>${d} mm</dt>
+            <dd>${p} MPa ${std.HOSE_PRESSURE_VERIFIED[d] ? "" : "（推定）"}</dd>`).join("")}
+        </dl>
+        <p class="hint">
+          40mm・65mm は東京消防庁 消防技術安全所報告 第44号の検証でポンプ圧力の上限として
+          用いられた値です。50mm・75mm は公表値を確認できていないため 65mm と同等として
+          扱っています（結果画面の警告にもその旨を表示します）。
+        </p>
+      </div>
+    </details>
+
+    <details class="breakdown">
+      <summary>東京消防庁の検証データ（ガンタイプノズル／フォグガン）</summary>
+      <div class="body scroll-x">
+        <p class="small">${esc(std.TFD_GUN_NOZZLE.label)}　ノズル元圧 ${std.TFD_GUN_NOZZLE.ratedPressureMpa} MPa</p>
+        <table class="data">
+          <thead><tr><th>流量切替</th><th>放水量</th><th>到達距離</th></tr></thead>
+          <tbody>
+            ${std.TFD_GUN_NOZZLE.steps.map((s, i) => `
+              <tr><td>${i + 1}段</td><td>${s.flowLpm} L/min</td><td>${s.reachM} m</td></tr>`).join("")}
+          </tbody>
+        </table>
+        <p class="hint">到達距離はカタログ値（ノズル仰角 ${std.TFD_GUN_NOZZLE.elevationDeg} 度）。</p>
+
+        <p class="small mt">${esc(std.TFD_FOG_GUN.label)}　ノズル元圧 ${std.TFD_FOG_GUN.ratedPressureMpa} MPa</p>
+        <table class="data">
+          <thead><tr><th>レバー</th><th>放水量</th><th>到達距離</th></tr></thead>
+          <tbody>
+            ${std.TFD_FOG_GUN.steps.map((s) => `
+              <tr><td>${s.lever}</td><td>${s.flowLpm} L/min</td><td>${s.reachM} m</td></tr>`).join("")}
+          </tbody>
+        </table>
+        <p class="hint">
+          出典：東京消防庁 消防技術安全所報告 第44号（平成19年）
+          「ガンタイプノズルとフォグガンの消火特性の検証」
+        </p>
+      </div>
+    </details>
+
+    <details class="breakdown">
+      <summary>分岐金具を用いた延長本数の実測</summary>
+      <div class="body small">
+        65mm ホース1本 ＋ 分岐金具 ＋ 40mm ホース2線の構成で、
+        65mm の使用圧力 1.6 MPa を超えない範囲で規定のノズル圧力 0.7 MPa を
+        得られるのは<strong>各線3本まで</strong>（そのとき流量 491 L/min・ノズル圧力 0.68 MPa）。
+        ポンプ圧力 1.6 MPa のまま4本に延長すると、
+        ノズル圧力 0.59 MPa・流量 457 L/min まで低下します。
+        <p class="hint">
+          出典：東京消防庁 消防技術安全所報告 第44号（平成19年）
+          「ガンタイプノズル保持者に作用する力及び最大流量を確保できる
+          消火用ホースの延長本数に関する検証」
+        </p>
+      </div>
+    </details>`;
 }
 
 function renderFittingForm() {
