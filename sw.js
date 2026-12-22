@@ -45,11 +45,12 @@ self.addEventListener("install", (event) => {
   })());
 });
 
+// 同じドメイン(github.io)の別アプリもキャッシュを共有しているため、消すのは「fire-pump-calc-」で始まる自分の古いものだけ
 self.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
     await Promise.all(
-      keys.filter((k) => k !== CACHE_VERSION).map((k) => caches.delete(k))
+      keys.filter((k) => k.startsWith("fire-pump-calc-") && k !== CACHE_VERSION).map((k) => caches.delete(k))
     );
     await self.clients.claim();
   })());
